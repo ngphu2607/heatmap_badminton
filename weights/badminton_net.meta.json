@@ -1,0 +1,23 @@
+{
+  "input_w": 320,
+  "input_h": 192,
+  "mean": [
+    0.485,
+    0.456,
+    0.406
+  ],
+  "std": [
+    0.229,
+    0.224,
+    0.225
+  ],
+  "keypoints": [
+    "court_tl",
+    "court_tr",
+    "court_br",
+    "court_bl",
+    "player_far_foot",
+    "player_near_foot"
+  ],
+  "fpn_dim": 64
+}

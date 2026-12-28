@@ -1,0 +1,32 @@
+# Python caches & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+
+# IDE & OS files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Raw videos, extracted datasets & debug outputs (too large for git)
+data/
+*.mp4
+*.mkv
+*.avi
+*.mov
+
+# Training checkpoints & downloaded teacher weights
+checkpoints/
+*.pt
+*.pth
+
+# PyInstaller build & packaged .exe outputs
+build/
+build_pyi/
+dist/
+release/
+*.spec
