@@ -74,37 +74,15 @@ Thư mục `release/BadmintonHeatmap/` sẽ chứa file `BadmintonHeatmap.exe` g
 
 ---
 
-## Chạy Train & Tạo Data bằng Docker (GPU & CPU)
+## Chạy nhanh bằng file `.bat` trên Windows (1 click)
 
-Phù hợp khi clone repo sang máy khác để train ngay mà không cần cài Python, CUDA hay xử lý xung đột thư viện.
+Người khác clone repo về chỉ cần bấm đúp các file `.bat` sau:
 
-### 1. Build Docker image
-- **Máy có NVIDIA GPU (khuyên dùng):**
-  ```bash
-  docker compose build train-gpu
-  ```
-- **Laptop chỉ có CPU:**
-  ```bash
-  docker compose build train-cpu
-  ```
-
-### 2. (Tùy chọn) Tự động trích xuất dataset trong Docker (Headless)
-Đặt video vào `data/raw_videos/` và truyền tọa độ 4 góc sân đơn `(TL, TR, BR, BL)` qua `--corners`:
-```bash
-docker compose run --rm train-gpu python module1_dataset/auto_extract.py \
-  --video data/raw_videos/match1.mp4 \
-  --out data/dataset \
-  --num-frames 80 \
-  --detector yolo \
-  --corners "420,220,860,220,1040,650,240,650"
-```
-
-### 3. Train model & Export ONNX trong Docker
-*(Đổi `train-gpu` thành `train-cpu` nếu chạy trên máy không có card rời.)*
-```bash
-# Train model (checkpoint tự lưu ra ./checkpoints/best_model.pt trên máy host)
-docker compose run --rm train-gpu python module2_model/train.py --dataset data/dataset --epochs 50 --batch-size 32
-
-# Export sang ONNX + INT8 (tự lưu ra ./weights/badminton_net.onnx trên máy host)
-docker compose run --rm train-gpu python module2_model/export_onnx.py --checkpoint checkpoints/best_model.pt --out weights/badminton_net.onnx --int8
-```
+1. **`setup_env.bat`** — Tự tạo môi trường ảo `.venv` và cài toàn bộ thư viện (hỏi chọn NVIDIA GPU CUDA hoặc CPU).
+2. **`train_model.bat`** — Menu đầy đủ 1-click:
+   - `[1]` Kéo thả video để tự trích xuất & gán nhãn chân 2 VĐV.
+   - `[2]` Mở tool duyệt nhanh dataset.
+   - `[3]` Train model mới & tự export ra `weights/badminton_net.onnx`.
+   - `[4]` Fine-tune nhanh khi thêm video mới.
+   - `[5]` Đóng gói ra `release/BadmintonHeatmap/BadmintonHeatmap.exe`.
+3. **`run_app.bat`** — Mở ngay giao diện Desktop Heatmap (đã chọn sẵn model mặc định `weights/badminton_net.onnx`, tốc độ 25 FPS).
