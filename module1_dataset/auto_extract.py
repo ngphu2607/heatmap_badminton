@@ -231,6 +231,17 @@ def build_median_background(
     return median_bg
 
 
+def parse_corners_arg(corners_str: str) -> np.ndarray:
+    """Parse 'x1,y1,x2,y2,x3,y3,x4,y4' (TL,TR,BR,BL) into (4, 2) float32 array."""
+    parts = [p.strip() for p in corners_str.replace(";", ",").split(",") if p.strip()]
+    if len(parts) != 8:
+        raise ValueError(
+            f"--corners can dung 8 so (x1,y1,x2,y2,x3,y3,x4,y4), nhan duoc {len(parts)} so."
+        )
+    vals = [float(p) for p in parts]
+    return np.array(vals, dtype=np.float32).reshape(4, 2)
+
+
 def load_or_init_annotations(ann_path: Path) -> Dict:
     if ann_path.exists():
         with ann_path.open("r", encoding="utf-8") as f:
@@ -261,6 +272,11 @@ def main():
     )
     parser.add_argument("--start-sec", type=float, default=0.0, help="Optional start time in seconds")
     parser.add_argument("--end-sec", type=float, default=None, help="Optional end time in seconds")
+    parser.add_argument(
+        "--corners",
+        default=None,
+        help="Headless 4 singles court corners 'x1,y1,x2,y2,x3,y3,x4,y4' (TL,TR,BR,BL) for Docker/CLI without GUI",
+    )
     parser.add_argument(
         "--max-neg-ratio",
         type=float,
@@ -322,11 +338,24 @@ def main():
     if start_frame >= end_frame:
         raise ValueError(f"Khoang thoi gian khong hop le: start_sec={args.start_sec}, end_sec={args.end_sec}")
 
-    # Step 1: User clicks 4 court corners once
-    corners, ref_frame, _ = select_court_corners_interactive(
-        cap, args.max_width, start_frame=start_frame, end_frame=end_frame
-    )
-    h, w = ref_frame.shape[:2]
+    # Step 1: Get 4 court corners (headless --corners for Docker, or interactive click on desktop)
+    if args.corners:
+        corners = parse_corners_arg(args.corners)
+        ref_idx = min(start_frame + int(fps * 2), end_frame)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, ref_idx)
+        ok, raw_ref = cap.read()
+        if not ok or raw_ref is None:
+            raise RuntimeError(f"Khong doc duoc reference frame {ref_idx}.")
+        ref_frame = resize_keep_aspect(raw_ref, args.max_width)
+        h, w = ref_frame.shape[:2]
+        ok_geo, reason = validate_court_trapezoid(corners, w, h)
+        if not ok_geo:
+            print(f"[Canh bao] 4 goc --corners co hinh hoc bat thuong ({reason}).")
+    else:
+        corners, ref_frame, _ = select_court_corners_interactive(
+            cap, args.max_width, start_frame=start_frame, end_frame=end_frame
+        )
+        h, w = ref_frame.shape[:2]
 
     far_mask, near_mask, court_roi_mask = build_half_court_masks(corners, h, w)
 

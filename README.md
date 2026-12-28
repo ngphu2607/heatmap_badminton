@@ -70,4 +70,41 @@ python module4_app/app.py
 pip install pyinstaller
 python build_exe.py
 ```
-Thư mục `dist/BadmintonHeatmap/` sẽ chứa file `BadmintonHeatmap.exe` nhẹ (đã loại bỏ hoàn toàn `torch`/`ultralytics`).
+Thư mục `release/BadmintonHeatmap/` sẽ chứa file `BadmintonHeatmap.exe` gọn nhẹ (tích hợp sẵn model mặc định, đã loại bỏ hoàn toàn `torch`/`ultralytics`).
+
+---
+
+## Chạy Train & Tạo Data bằng Docker (GPU & CPU)
+
+Phù hợp khi clone repo sang máy khác để train ngay mà không cần cài Python, CUDA hay xử lý xung đột thư viện.
+
+### 1. Build Docker image
+- **Máy có NVIDIA GPU (khuyên dùng):**
+  ```bash
+  docker compose build train-gpu
+  ```
+- **Laptop chỉ có CPU:**
+  ```bash
+  docker compose build train-cpu
+  ```
+
+### 2. (Tùy chọn) Tự động trích xuất dataset trong Docker (Headless)
+Đặt video vào `data/raw_videos/` và truyền tọa độ 4 góc sân đơn `(TL, TR, BR, BL)` qua `--corners`:
+```bash
+docker compose run --rm train-gpu python module1_dataset/auto_extract.py \
+  --video data/raw_videos/match1.mp4 \
+  --out data/dataset \
+  --num-frames 80 \
+  --detector yolo \
+  --corners "420,220,860,220,1040,650,240,650"
+```
+
+### 3. Train model & Export ONNX trong Docker
+*(Đổi `train-gpu` thành `train-cpu` nếu chạy trên máy không có card rời.)*
+```bash
+# Train model (checkpoint tự lưu ra ./checkpoints/best_model.pt trên máy host)
+docker compose run --rm train-gpu python module2_model/train.py --dataset data/dataset --epochs 50 --batch-size 32
+
+# Export sang ONNX + INT8 (tự lưu ra ./weights/badminton_net.onnx trên máy host)
+docker compose run --rm train-gpu python module2_model/export_onnx.py --checkpoint checkpoints/best_model.pt --out weights/badminton_net.onnx --int8
+```
