@@ -1,5 +1,16 @@
-# Lightweight runtime dependencies for Badminton Singles Heatmap App (CPU >= 24 FPS, zero PyTorch!)
+# Core vision & numerical
 opencv-python>=4.8.0
 numpy>=1.24.0
+
+# Module 1: Teacher AI for auto-labeling dataset (NOT used in trained student model or final app)
+ultralytics>=8.3.0
+
+# Module 2: Student Model training & ONNX export
+torch>=2.1.0
+torchvision>=0.16.0
+onnx>=1.15.0
 onnxruntime>=1.17.0
+
+# Module 4: Desktop UI & Packaging
 PySide6>=6.6.0
+pyinstaller>=6.0.0
