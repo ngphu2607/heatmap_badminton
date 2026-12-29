@@ -12,7 +12,7 @@ env/
 .DS_Store
 Thumbs.db
 
-# Raw videos, extracted datasets & debug outputs (too large for git)
+# Raw videos, extracted datasets & debug outputs
 data/
 *.mp4
 *.mkv
@@ -23,6 +23,18 @@ data/
 checkpoints/
 *.pt
 *.pth
+
+# Duplicate downloaded ONNX files
+weights/*(*).onnx
+
+# Local-only dataset & training scripts (kept on local machine, excluded from GitHub)
+module1_dataset/auto_extract.py
+module1_dataset/review_tool.py
+module1_dataset/teacher_labeler.py
+module1_dataset/merge_datasets.py
+module2_model/
+train_model.bat
+setup_train.bat
 
 # PyInstaller build & packaged .exe outputs
 build/
