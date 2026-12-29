@@ -30,3 +30,6 @@ build_pyi/
 dist/
 release/
 *.spec
+
+# Local agent skills archive
+skills/

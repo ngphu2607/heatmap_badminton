@@ -47,23 +47,84 @@ def _meters_to_canvas(x_m: float, y_m: float) -> Tuple[int, int]:
     return cx, cy
 
 
-def draw_bwf_court_canvas() -> np.ndarray:
-    """Draw a clean top-down 2D BWF badminton court diagram (BGR)."""
-    canvas = np.full((CANVAS_H, CANVAS_W, 3), (45, 58, 42), dtype=np.uint8)
+def _build_lut_from_stops(stops_bgr: List[Tuple[int, Tuple[int, int, int]]]) -> np.ndarray:
+    """Build a smooth 256x1x3 uint8 BGR lookup table from (index, (B, G, R)) color stops."""
+    lut = np.zeros((256, 1, 3), dtype=np.uint8)
+    for i in range(len(stops_bgr) - 1):
+        idx0, c0 = stops_bgr[i]
+        idx1, c1 = stops_bgr[i + 1]
+        span = max(1, idx1 - idx0)
+        for v in range(idx0, idx1 + 1):
+            t = (v - idx0) / float(span)
+            lut[v, 0, 0] = int(round(c0[0] * (1.0 - t) + c1[0] * t))
+            lut[v, 0, 1] = int(round(c0[1] * (1.0 - t) + c1[1] * t))
+            lut[v, 0, 2] = int(round(c0[2] * (1.0 - t) + c1[2] * t))
+    return lut
 
-    # Outer doubles court background (slightly wider: 6.10 m vs 5.18 m singles)
+
+# Green-free high-contrast broadcast sports heatmap LUTs (BGR order)
+# 1. Fire (Default): Deep Magenta/Violet -> Crimson Red -> Hot Orange -> Bright Yellow (ZERO green!)
+HEATMAP_LUT_FIRE = _build_lut_from_stops(
+    [
+        (0, (120, 20, 90)),     # Deep violet-magenta
+        (65, (85, 25, 195)),    # Magenta-crimson
+        (135, (35, 55, 240)),   # Vivid red
+        (200, (18, 135, 255)),  # Hot orange
+        (255, (145, 245, 255)), # Bright warm yellow
+    ]
+)
+
+# 2. Plasma: Indigo -> Purple -> Hot Pink -> Orange -> Yellow (ZERO green!)
+HEATMAP_LUT_PLASMA = _build_lut_from_stops(
+    [
+        (0, (135, 15, 45)),     # Deep indigo
+        (75, (175, 25, 145)),   # Electric purple
+        (150, (115, 55, 235)),  # Hot pink-coral
+        (210, (45, 145, 255)),  # Warm amber
+        (255, (90, 245, 255)),  # Bright yellow
+    ]
+)
+
+# 3. Cool-Hot: Cobalt Blue -> Violet -> Magenta -> Bright Red (ZERO green!)
+HEATMAP_LUT_COBALT = _build_lut_from_stops(
+    [
+        (0, (190, 80, 20)),     # Cobalt blue
+        (85, (235, 130, 55)),   # Bright blue
+        (165, (200, 45, 190)),  # Vivid magenta
+        (225, (60, 45, 245)),   # Vivid red
+        (255, (180, 225, 255)), # Hot white-gold peak
+    ]
+)
+
+
+def _apply_green_free_colormap(heat_u8: np.ndarray, palette: str = "fire") -> np.ndarray:
+    lut_map = {
+        "fire": HEATMAP_LUT_FIRE,
+        "plasma": HEATMAP_LUT_PLASMA,
+        "cobalt": HEATMAP_LUT_COBALT,
+    }
+    lut = lut_map.get(palette, HEATMAP_LUT_FIRE)
+    bgr_3ch = cv2.cvtColor(heat_u8, cv2.COLOR_GRAY2BGR)
+    return cv2.LUT(bgr_3ch, lut)
+
+
+def draw_bwf_court_canvas() -> np.ndarray:
+    """Draw a clean top-down 2D BWF badminton court diagram (BGR) with deep matte green for high contrast."""
+    canvas = np.full((CANVAS_H, CANVAS_W, 3), (36, 46, 36), dtype=np.uint8)
+
+    # Outer doubles court background (slightly darker matte green so warm heatmap pops)
     doubles_extra = (6.10 - SINGLES_COURT_WIDTH_M) / 2.0  # 0.46 m per side
     tl_d = _meters_to_canvas(-doubles_extra, 0.0)
     br_d = _meters_to_canvas(SINGLES_COURT_WIDTH_M + doubles_extra, SINGLES_COURT_LENGTH_M)
-    cv2.rectangle(canvas, tl_d, br_d, (62, 130, 58), -1)
+    cv2.rectangle(canvas, tl_d, br_d, (54, 108, 48), -1)
 
-    # Singles court interior (slightly brighter green)
+    # Singles court interior (clean matte BWF green)
     tl_s = _meters_to_canvas(0.0, 0.0)
     br_s = _meters_to_canvas(SINGLES_COURT_WIDTH_M, SINGLES_COURT_LENGTH_M)
-    cv2.rectangle(canvas, tl_s, br_s, (72, 148, 66), -1)
+    cv2.rectangle(canvas, tl_s, br_s, (64, 124, 56), -1)
 
-    line_col = (240, 245, 240)
-    dim_line = (180, 210, 180)
+    line_col = (242, 246, 242)
+    dim_line = (165, 195, 165)
 
     # Doubles outer lines (subtle)
     cv2.rectangle(canvas, tl_d, br_d, dim_line, 1, cv2.LINE_AA)
@@ -92,19 +153,19 @@ def draw_bwf_court_canvas() -> np.ndarray:
     cv2.line(canvas, _meters_to_canvas(mid_x, 0.0), _meters_to_canvas(mid_x, y_short_far), line_col, 1, cv2.LINE_AA)
     cv2.line(canvas, _meters_to_canvas(mid_x, y_short_near), _meters_to_canvas(mid_x, SINGLES_COURT_LENGTH_M), line_col, 1, cv2.LINE_AA)
 
-    # Net line (highlighted yellow/white)
+    # Net line (crisp white-silver with subtle posts)
     cv2.line(
         canvas,
-        _meters_to_canvas(-doubles_extra - 0.15, NET_Y_M),
-        _meters_to_canvas(SINGLES_COURT_WIDTH_M + doubles_extra + 0.15, NET_Y_M),
-        (0, 220, 255),
+        _meters_to_canvas(-doubles_extra - 0.18, NET_Y_M),
+        _meters_to_canvas(SINGLES_COURT_WIDTH_M + doubles_extra + 0.18, NET_Y_M),
+        (255, 255, 255),
         3,
         cv2.LINE_AA,
     )
 
-    # Zone labels
-    cv2.putText(canvas, "FAR COURT", (12, 24), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (210, 240, 255), 1, cv2.LINE_AA)
-    cv2.putText(canvas, "NEAR COURT", (12, CANVAS_H - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 210, 255), 1, cv2.LINE_AA)
+    # Subtle zone labels
+    cv2.putText(canvas, "SAN TREN (FAR)", (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (205, 225, 240), 1, cv2.LINE_AA)
+    cv2.putText(canvas, "SAN DUOI (NEAR)", (12, CANVAS_H - 26), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (235, 205, 240), 1, cv2.LINE_AA)
     return canvas
 
 
@@ -119,6 +180,8 @@ class BadmintonHeatmapEngine:
         pause_frames: int = 3,
         ema_alpha: float = 0.15,
         require_player_in_court: bool = True,
+        pause_if_player_out: bool = True,
+        court_margin_m: float = 0.65,
     ):
         self.target_seconds = float(target_minutes) * 60.0
         self.valid_prob_thresh = valid_prob_thresh
@@ -126,6 +189,8 @@ class BadmintonHeatmapEngine:
         self.pause_frames = max(1, pause_frames)
         self.ema_alpha = ema_alpha
         self.require_player_in_court = require_player_in_court
+        self.pause_if_player_out = pause_if_player_out
+        self.court_margin_m = float(court_margin_m)
 
         self.court_base = draw_bwf_court_canvas()
         self.reset()
@@ -148,7 +213,9 @@ class BadmintonHeatmapEngine:
 
     def _is_point_in_court_bounds(self, pt_m: Tuple[float, float]) -> bool:
         x_m, y_m = pt_m
-        return (-1.2 <= x_m <= SINGLES_COURT_WIDTH_M + 1.2) and (-1.5 <= y_m <= SINGLES_COURT_LENGTH_M + 1.5)
+        mx = self.court_margin_m
+        my = self.court_margin_m + 0.15
+        return (-mx <= x_m <= SINGLES_COURT_WIDTH_M + mx) and (-my <= y_m <= SINGLES_COURT_LENGTH_M + my)
 
     def update(
         self,
@@ -171,18 +238,18 @@ class BadmintonHeatmapEngine:
 
         if pred.court_corners is None:
             raw_valid = False
-            reason = f"missing_court_corners (p={pred.valid_prob:.2f})"
+            reason = "Không nhận diện được sân"
         elif pred.valid_prob < self.valid_prob_thresh:
             if not (strong_corners and pred.valid_prob >= 0.15):
                 raw_valid = False
-                reason = f"replay_or_break (p={pred.valid_prob:.2f})"
+                reason = f"Replay / Chuyển góc máy (p={pred.valid_prob:.2f})"
 
         # --- Layer 2: Geometric sanity check (convex trapezoid) ---
         if raw_valid and pred.court_corners is not None:
             ok_geo, geo_reason = validate_court_trapezoid(pred.court_corners, frame_w, frame_h)
             if not ok_geo:
                 raw_valid = False
-                reason = f"invalid_geometry ({geo_reason})"
+                reason = f"Góc sân không hợp lệ ({geo_reason})"
 
         # Smooth corners with EMA when valid (reset EMA if camera shifted abruptly)
         far_m: Optional[Tuple[float, float]] = None
@@ -207,19 +274,29 @@ class BadmintonHeatmapEngine:
             if pred.far_foot is not None:
                 pt = project_points(np.array([pred.far_foot], dtype=np.float32), H_img_to_court)[0]
                 cand = (float(pt[0]), float(pt[1]))
-                if self._is_point_in_court_bounds(cand) and cand[1] <= NET_Y_M + 1.0:
+                if self._is_point_in_court_bounds(cand) and cand[1] <= NET_Y_M + 0.6:
                     far_m = cand
 
             if pred.near_foot is not None:
                 pt = project_points(np.array([pred.near_foot], dtype=np.float32), H_img_to_court)[0]
                 cand = (float(pt[0]), float(pt[1]))
-                if self._is_point_in_court_bounds(cand) and cand[1] >= NET_Y_M - 1.0:
+                if self._is_point_in_court_bounds(cand) and cand[1] >= NET_Y_M - 0.6:
                     near_m = cand
 
-            # --- Layer 3: Player presence check (skip empty court during timeouts/breaks) ---
-            if self.require_player_in_court and far_m is None and near_m is None:
+            # --- Layer 3: Player-in-court check (auto-pause when player steps off court or break) ---
+            if self.pause_if_player_out:
+                if far_m is None and near_m is None:
+                    raw_valid = False
+                    reason = "VĐV rời sân / Giải lao"
+                elif far_m is None:
+                    raw_valid = False
+                    reason = "VĐV sân trên ra ngoài sân"
+                elif near_m is None:
+                    raw_valid = False
+                    reason = "VĐV sân dưới ra ngoài sân"
+            elif self.require_player_in_court and far_m is None and near_m is None:
                 raw_valid = False
-                reason = "empty_court_break"
+                reason = "Sân trống / Giải lao"
 
         # --- Temporal Hysteresis ---
         if raw_valid:
@@ -286,11 +363,12 @@ class BadmintonHeatmapEngine:
         self,
         mode: str = "both",
         blur_sigma: float = 18.0,
-        alpha: float = 0.68,
+        alpha: float = 0.78,
         cur_far_m: Optional[Tuple[float, float]] = None,
         cur_near_m: Optional[Tuple[float, float]] = None,
+        palette: str = "fire",
     ) -> np.ndarray:
-        """Render top-down court heatmap image (BGR). mode in {'both', 'far', 'near'}."""
+        """Render top-down court heatmap image (BGR) using green-free high-contrast palette."""
         if mode == "far":
             grid = self.far_grid
         elif mode == "near":
@@ -311,32 +389,44 @@ class BadmintonHeatmapEngine:
             )
             # Gamma compression at 1/4 res (16x faster than full res)
             norm_small = density_small / (float(density_small.max()) + 1e-8)
-            norm_small = np.power(norm_small, 0.72)
+            norm_small = np.power(norm_small, 0.70)
             norm = cv2.resize(norm_small, (CANVAS_W, CANVAS_H), interpolation=cv2.INTER_LINEAR)
 
             heat_u8 = np.clip(norm * 255.0, 0, 255).astype(np.uint8)
-            colormap = getattr(cv2, "COLORMAP_TURBO", cv2.COLORMAP_JET)
-            colored = cv2.applyColorMap(heat_u8, colormap)
+            colored = _apply_green_free_colormap(heat_u8, palette=palette)
 
-            # Blend smoothly using intensity-weighted mask (transparent where density ~ 0)
-            mask = np.clip((norm - 0.04) / 0.96, 0.0, 1.0) * alpha
+            # Smooth opacity ramp so low-activity edges stay crisp without muddy tint
+            mask = np.clip((norm - 0.05) / 0.95, 0.0, 1.0) * alpha
             mask_3 = mask[:, :, None]
             vis = np.clip(vis.astype(np.float32) * (1.0 - mask_3) + colored.astype(np.float32) * mask_3, 0, 255).astype(
                 np.uint8
             )
 
-        # Overlay live player dots on the 2D court diagram
+        # Overlay live player dots with high-contrast white + dark halos
         if cur_far_m is not None and mode in ("both", "far"):
             cx, cy = _meters_to_canvas(cur_far_m[0], cur_far_m[1])
             if 0 <= cx < CANVAS_W and 0 <= cy < CANVAS_H:
-                cv2.circle(vis, (cx, cy), 7, (255, 230, 0), -1, cv2.LINE_AA)
-                cv2.circle(vis, (cx, cy), 9, (0, 0, 0), 2, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 10, (15, 20, 30), -1, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 8, (255, 255, 255), -1, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 6, (248, 189, 56), -1, cv2.LINE_AA)  # Electric sky cyan
 
         if cur_near_m is not None and mode in ("both", "near"):
             cx, cy = _meters_to_canvas(cur_near_m[0], cur_near_m[1])
             if 0 <= cx < CANVAS_W and 0 <= cy < CANVAS_H:
-                cv2.circle(vis, (cx, cy), 7, (255, 90, 255), -1, cv2.LINE_AA)
-                cv2.circle(vis, (cx, cy), 9, (0, 0, 0), 2, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 10, (15, 20, 30), -1, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 8, (255, 255, 255), -1, cv2.LINE_AA)
+                cv2.circle(vis, (cx, cy), 6, (215, 110, 250), -1, cv2.LINE_AA)  # Vivid magenta
+
+        # Draw compact intensity legend bar at bottom right (Low -> High)
+        bar_w, bar_h = 120, 8
+        bx0 = CANVAS_W - bar_w - 14
+        by0 = CANVAS_H - 16
+        grad = np.linspace(0, 255, bar_w, dtype=np.uint8)[None, :]
+        grad_bar = _apply_green_free_colormap(np.repeat(grad, bar_h, axis=0), palette=palette)
+        vis[by0 : by0 + bar_h, bx0 : bx0 + bar_w] = grad_bar
+        cv2.rectangle(vis, (bx0 - 1, by0 - 1), (bx0 + bar_w, by0 + bar_h), (210, 220, 230), 1)
+        cv2.putText(vis, "Thap", (bx0 - 34, by0 + 8), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (200, 210, 220), 1, cv2.LINE_AA)
+        cv2.putText(vis, "Cao", (bx0 + bar_w - 20, by0 - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.34, (245, 245, 245), 1, cv2.LINE_AA)
 
         return vis
 

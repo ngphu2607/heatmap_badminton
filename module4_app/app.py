@@ -1,10 +1,10 @@
-"""Badminton Singles Activity Heatmap — Desktop Application (PySide6 + ONNX Runtime CPU).
+"""Badminton Singles Activity Heatmap — Sports Analytics Dashboard (UI/UX Pro Max).
 
-Runs on any laptop CPU (>=24 FPS) with automatic court detection, automatic replay/break
-pausing, 10-minute active-play heatmap accumulation, and PNG/CSV/JSON report export.
-
-Usage:
-    python module4_app/app.py
+Features:
+- App Shell + Data-Dense Dashboard layout (Cobalt Blue #2563EB + Amber #F59E0B + Dark Slate)
+- Green-free high-contrast Heatmap palettes (Fire / Plasma / Cobalt) so density never blends into the green court
+- Automatic court detection + 3-layer Auto-Pause (Replay / Break / Player out of court)
+- Drift-free 24/25/30 FPS playback pacing on CPU (>=24 FPS)
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from typing import Optional
 import cv2
 import numpy as np
 
-# Ensure project root is on sys.path (works both from source and PyInstaller bundle)
 if getattr(sys, "frozen", False):
     ROOT_DIR = Path(sys.executable).resolve().parent
 else:
@@ -29,10 +28,12 @@ from PySide6.QtCore import Qt, QThread, Signal
 from PySide6.QtGui import QImage, QPixmap
 from PySide6.QtWidgets import (
     QApplication,
+    QCheckBox,
     QComboBox,
     QDoubleSpinBox,
     QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
     QLabel,
     QMainWindow,
@@ -52,8 +53,7 @@ from module3_engine.inference import BadmintonOnnxDetector
 def bgr_to_qimage(bgr: np.ndarray) -> QImage:
     rgb = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
     h, w, ch = rgb.shape
-    bytes_per_line = ch * w
-    return QImage(rgb.data, w, h, bytes_per_line, QImage.Format.Format_RGB888).copy()
+    return QImage(rgb.data, w, h, ch * w, QImage.Format.Format_RGB888).copy()
 
 
 class VideoInferenceWorker(QThread):
@@ -69,6 +69,7 @@ class VideoInferenceWorker(QThread):
         onnx_path: str,
         engine: BadmintonHeatmapEngine,
         heatmap_mode: str = "both",
+        palette: str = "fire",
         target_fps: float = 25.0,
         parent=None,
     ):
@@ -77,12 +78,16 @@ class VideoInferenceWorker(QThread):
         self.onnx_path = onnx_path
         self.engine = engine
         self.heatmap_mode = heatmap_mode
-        self.target_fps = target_fps  # <= 0 means unlimited (max speed)
+        self.palette = palette
+        self.target_fps = target_fps
         self._stop_flag = False
         self._paused = False
 
     def set_heatmap_mode(self, mode: str) -> None:
         self.heatmap_mode = mode
+
+    def set_palette(self, palette: str) -> None:
+        self.palette = palette
 
     def set_target_fps(self, fps: float) -> None:
         self.target_fps = fps
@@ -97,12 +102,12 @@ class VideoInferenceWorker(QThread):
         try:
             detector = BadmintonOnnxDetector(self.onnx_path)
         except Exception as exc:
-            self.error_occurred.emit(f"Loi tai model ONNX:\n{exc}")
+            self.error_occurred.emit(f"Lỗi tải model ONNX:\n{exc}")
             return
 
         cap = cv2.VideoCapture(self.video_path)
         if not cap.isOpened():
-            self.error_occurred.emit(f"Khong mo duoc video:\n{self.video_path}")
+            self.error_occurred.emit(f"Không mở được video:\n{self.video_path}")
             return
 
         video_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
@@ -124,7 +129,7 @@ class VideoInferenceWorker(QThread):
                 t0 = time.perf_counter()
                 ok, frame = cap.read()
                 if not ok or frame is None:
-                    self.finished_run.emit("Da doc het video.")
+                    self.finished_run.emit("Đã đọc hết video.")
                     break
 
                 frame_idx += 1
@@ -138,7 +143,6 @@ class VideoInferenceWorker(QThread):
                     timestamp_sec=frame_idx * dt,
                 )
 
-                # Draw lightweight overlay on video preview
                 preview = frame
                 if w > 960:
                     scale = 960.0 / w
@@ -155,10 +159,8 @@ class VideoInferenceWorker(QThread):
                         scale=scale,
                     )
                 else:
-                    # Subtle amber border when auto-paused (replay / break)
-                    cv2.rectangle(preview, (3, 3), (preview.shape[1] - 4, preview.shape[0] - 4), (0, 165, 255), 4)
+                    cv2.rectangle(preview, (3, 3), (preview.shape[1] - 4, preview.shape[0] - 4), (11, 158, 245), 4)
 
-                # Re-render 2D heatmap at ~6 Hz to keep CPU & GUI overhead minimal
                 now = time.perf_counter()
                 heatmap_qimg = None
                 if now - last_heatmap_render_t >= 0.16 or frame_idx == 1 or step.reached_target:
@@ -166,25 +168,23 @@ class VideoInferenceWorker(QThread):
                         mode=self.heatmap_mode,
                         cur_far_m=step.far_court_m if step.is_recording else None,
                         cur_near_m=step.near_court_m if step.is_recording else None,
+                        palette=self.palette,
                     )
                     heatmap_qimg = bgr_to_qimage(hm_bgr)
                     last_heatmap_render_t = now
 
                 infer_elapsed = max(1e-6, time.perf_counter() - t0)
 
-                # Drift-free frame pacing (avoids Windows 15.6ms msleep oversleep bug)
                 if self.target_fps > 0:
                     target_dt = 1.0 / self.target_fps
                     next_frame_t += target_dt
                     now_p = time.perf_counter()
-                    # If we fell far behind (e.g., slow disk seek), re-anchor clock
                     if now_p - next_frame_t > 0.15:
                         next_frame_t = now_p
                     else:
                         rem = next_frame_t - now_p
                         if rem > 0.016:
                             self.msleep(int((rem - 0.012) * 1000.0))
-                        # Short precision wait for remaining few milliseconds
                         while time.perf_counter() < next_frame_t:
                             if self._stop_flag:
                                 break
@@ -210,27 +210,82 @@ class VideoInferenceWorker(QThread):
 
                 if step.reached_target:
                     self.finished_run.emit(
-                        f"Da thu thap du {step.target_seconds / 60.0:.1f} phut thi dau thuc te!"
+                        f"Đã thu thập đủ {step.target_seconds / 60.0:.1f} phút thi đấu thực tế!"
                     )
                     break
         finally:
             cap.release()
 
 
+class PlayerZoneCard(QFrame):
+    """Compact data-dense zone activity breakdown card (Front / Mid / Back)."""
+
+    def __init__(self, title: str, accent_hex: str, parent=None):
+        super().__init__(parent)
+        self.setObjectName("zoneCard")
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(10, 8, 10, 8)
+        layout.setSpacing(5)
+
+        hdr = QLabel(title)
+        hdr.setStyleSheet(f"color: {accent_hex}; font-size: 11px; font-weight: 700; letter-spacing: 0.5px;")
+        layout.addWidget(hdr)
+
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(4)
+        self._bars = {}
+        self._vals = {}
+
+        for row, (key, label) in enumerate((("front_pct", "Trước lưới"), ("mid_pct", "Giữa sân"), ("back_pct", "Cuối sân"))):
+            lbl = QLabel(label)
+            lbl.setObjectName("zoneLabel")
+            bar = QProgressBar()
+            bar.setRange(0, 100)
+            bar.setValue(0)
+            bar.setTextVisible(False)
+            bar.setFixedHeight(6)
+            bar.setStyleSheet(
+                f"QProgressBar {{ background-color: #1E293B; border: none; border-radius: 3px; }}"
+                f"QProgressBar::chunk {{ background-color: {accent_hex}; border-radius: 3px; }}"
+            )
+            val = QLabel("0.0%")
+            val.setObjectName("monoSmall")
+            val.setAlignment(Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
+            val.setFixedWidth(44)
+
+            grid.addWidget(lbl, row, 0)
+            grid.addWidget(bar, row, 1)
+            grid.addWidget(val, row, 2)
+            self._bars[key] = bar
+            self._vals[key] = val
+
+        layout.addLayout(grid)
+
+    def update_stats(self, stats: dict) -> None:
+        for key in ("front_pct", "mid_pct", "back_pct"):
+            v = float(stats.get(key, 0.0))
+            self._bars[key].setValue(int(round(v)))
+            self._vals[key].setText(f"{v:.1f}%")
+
+    def reset_stats(self) -> None:
+        self.update_stats({"front_pct": 0.0, "mid_pct": 0.0, "back_pct": 0.0})
+
+
 class MainWindow(QMainWindow):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("Badminton Singles Heatmap — AI CPU (>=24 FPS)")
-        self.resize(1360, 820)
+        self.setWindowTitle("Badminton Analytics — Bản Đồ Nhiệt Vùng Hoạt Động VĐV")
+        self.resize(1400, 880)
 
         self.video_path: Optional[str] = None
         self.onnx_path: Optional[str] = self._find_default_onnx()
-        self.engine = BadmintonHeatmapEngine(target_minutes=10.0)
+        self.engine = BadmintonHeatmapEngine(target_minutes=10.0, pause_if_player_out=True)
         self.worker: Optional[VideoInferenceWorker] = None
         self._is_paused = False
 
         self._build_ui()
-        self._apply_dark_theme()
+        self._apply_design_system()
         self._refresh_empty_heatmap()
 
     def _find_default_onnx(self) -> Optional[str]:
@@ -244,7 +299,6 @@ class MainWindow(QMainWindow):
                 p = base / "weights" / name
                 if p.exists():
                     return str(p)
-            # Fallback: any .onnx inside weights/
             w_dir = base / "weights"
             if w_dir.exists():
                 found = sorted(w_dir.glob("*.onnx"))
@@ -252,190 +306,453 @@ class MainWindow(QMainWindow):
                     return str(found[0])
         return None
 
+    def _make_clickable(self, widget: QWidget) -> None:
+        widget.setCursor(Qt.CursorShape.PointingHandCursor)
+
     def _build_ui(self) -> None:
         central = QWidget()
         self.setCentralWidget(central)
-        root_layout = QVBoxLayout(central)
-        root_layout.setContentsMargins(12, 12, 12, 12)
-        root_layout.setSpacing(10)
+        root = QVBoxLayout(central)
+        root.setContentsMargins(14, 12, 14, 10)
+        root.setSpacing(10)
 
-        # --- Top Control Bar ---
-        ctrl_bar = QHBoxLayout()
-        ctrl_bar.setSpacing(8)
+        # === 1. TOP APP BAR + SETTINGS ===
+        header_card = QFrame()
+        header_card.setObjectName("surfaceCard")
+        header_v = QVBoxLayout(header_card)
+        header_v.setContentsMargins(14, 10, 14, 10)
+        header_v.setSpacing(10)
 
-        self.btn_video = QPushButton("Chon Video...")
+        top_bar = QHBoxLayout()
+        top_bar.setSpacing(10)
+
+        # Brand block
+        brand_accent = QFrame()
+        brand_accent.setFixedSize(4, 30)
+        brand_accent.setStyleSheet("background-color: #2563EB; border-radius: 2px;")
+        top_bar.addWidget(brand_accent)
+
+        title_col = QVBoxLayout()
+        title_col.setSpacing(0)
+        lbl_title = QLabel("BADMINTON ANALYTICS")
+        lbl_title.setObjectName("brandTitle")
+        lbl_sub = QLabel("Heatmap vùng hoạt động cầu lông đánh đơn  •  ONNX CPU Realtime")
+        lbl_sub.setObjectName("brandSub")
+        title_col.addWidget(lbl_title)
+        title_col.addWidget(lbl_sub)
+        top_bar.addLayout(title_col)
+
+        top_bar.addStretch(1)
+
+        self.btn_video = QPushButton("Chọn Video")
+        self.btn_video.setObjectName("secondaryBtn")
+        self._make_clickable(self.btn_video)
         self.btn_video.clicked.connect(self._choose_video)
-        ctrl_bar.addWidget(self.btn_video)
+        top_bar.addWidget(self.btn_video)
 
-        self.btn_model = QPushButton("Chon Model ONNX...")
-        self.btn_model.clicked.connect(self._choose_model)
-        ctrl_bar.addWidget(self.btn_model)
+        self.btn_start = QPushButton("Bắt đầu")
+        self.btn_start.setObjectName("primaryBtn")
+        self._make_clickable(self.btn_start)
+        self.btn_start.clicked.connect(self._start_or_resume)
+        top_bar.addWidget(self.btn_start)
 
-        ctrl_bar.addWidget(QLabel("Thoi gian (phut):"))
+        self.btn_pause = QPushButton("Tạm dừng")
+        self.btn_pause.setObjectName("secondaryBtn")
+        self.btn_pause.setEnabled(False)
+        self._make_clickable(self.btn_pause)
+        self.btn_pause.clicked.connect(self._toggle_pause)
+        top_bar.addWidget(self.btn_pause)
+
+        self.btn_reset = QPushButton("Đặt lại")
+        self.btn_reset.setObjectName("secondaryBtn")
+        self._make_clickable(self.btn_reset)
+        self.btn_reset.clicked.connect(self._reset_all)
+        top_bar.addWidget(self.btn_reset)
+
+        self.btn_export = QPushButton("Xuất Báo Cáo")
+        self.btn_export.setObjectName("accentBtn")
+        self._make_clickable(self.btn_export)
+        self.btn_export.clicked.connect(self._export_report)
+        top_bar.addWidget(self.btn_export)
+
+        header_v.addLayout(top_bar)
+
+        sep = QFrame()
+        sep.setFrameShape(QFrame.Shape.HLine)
+        sep.setObjectName("divider")
+        header_v.addWidget(sep)
+
+        # Compact filter & control strip
+        cfg_bar = QHBoxLayout()
+        cfg_bar.setSpacing(12)
+
+        cfg_bar.addWidget(QLabel("Thời lượng (phút):"))
         self.spin_minutes = QDoubleSpinBox()
         self.spin_minutes.setRange(0.5, 60.0)
         self.spin_minutes.setSingleStep(1.0)
+        self.spin_minutes.setDecimals(1)
         self.spin_minutes.setValue(10.0)
-        self.spin_minutes.setFixedWidth(86)
-        ctrl_bar.addWidget(self.spin_minutes)
+        self.spin_minutes.setFixedWidth(74)
+        cfg_bar.addWidget(self.spin_minutes)
 
-        ctrl_bar.addWidget(QLabel("Toc do:"))
+        cfg_bar.addWidget(QLabel("Tốc độ:"))
         self.combo_fps = QComboBox()
-        self.combo_fps.addItems(["25 FPS", "24 FPS", "30 FPS", "Toi da (Max)"])
+        self.combo_fps.addItems(["25 FPS", "24 FPS", "30 FPS", "Tối đa"])
+        self.combo_fps.setFixedWidth(96)
+        self._make_clickable(self.combo_fps)
         self.combo_fps.currentIndexChanged.connect(self._on_fps_changed)
-        ctrl_bar.addWidget(self.combo_fps)
+        cfg_bar.addWidget(self.combo_fps)
 
-        ctrl_bar.addWidget(QLabel("Heatmap:"))
+        cfg_bar.addWidget(QLabel("Hiển thị:"))
         self.combo_mode = QComboBox()
-        self.combo_mode.addItems(["Ca 2 VDV", "VDV san tren (FAR)", "VDV san duoi (NEAR)"])
+        self.combo_mode.addItems(["Cả 2 VĐV", "VĐV sân trên", "VĐV sân dưới"])
+        self.combo_mode.setFixedWidth(126)
+        self._make_clickable(self.combo_mode)
         self.combo_mode.currentIndexChanged.connect(self._on_mode_changed)
-        ctrl_bar.addWidget(self.combo_mode)
+        cfg_bar.addWidget(self.combo_mode)
 
-        ctrl_bar.addStretch(1)
+        cfg_bar.addWidget(QLabel("Màu Heatmap:"))
+        self.combo_palette = QComboBox()
+        self.combo_palette.addItems(["Đỏ - Cam - Vàng", "Tím - Hồng - Vàng", "Lam - Tím - Đỏ"])
+        self.combo_palette.setFixedWidth(148)
+        self._make_clickable(self.combo_palette)
+        self.combo_palette.currentIndexChanged.connect(self._on_palette_changed)
+        cfg_bar.addWidget(self.combo_palette)
 
-        self.btn_start = QPushButton("Bat dau")
-        self.btn_start.setObjectName("primaryBtn")
-        self.btn_start.clicked.connect(self._start_or_resume)
-        ctrl_bar.addWidget(self.btn_start)
+        self.chk_pause_out = QCheckBox("Tự tắt ghi khi VĐV rời sân")
+        self.chk_pause_out.setChecked(True)
+        self._make_clickable(self.chk_pause_out)
+        self.chk_pause_out.toggled.connect(self._on_pause_out_toggled)
+        cfg_bar.addWidget(self.chk_pause_out)
 
-        self.btn_pause = QPushButton("Tam dung")
-        self.btn_pause.setEnabled(False)
-        self.btn_pause.clicked.connect(self._toggle_pause)
-        ctrl_bar.addWidget(self.btn_pause)
+        cfg_bar.addStretch(1)
 
-        self.btn_reset = QPushButton("Dat lai")
-        self.btn_reset.clicked.connect(self._reset_all)
-        ctrl_bar.addWidget(self.btn_reset)
+        self.btn_model = QPushButton("Đổi Model ONNX")
+        self.btn_model.setObjectName("ghostBtn")
+        self._make_clickable(self.btn_model)
+        self.btn_model.clicked.connect(self._choose_model)
+        cfg_bar.addWidget(self.btn_model)
 
-        self.btn_export = QPushButton("Xuat Bao Cao (PNG + CSV)")
-        self.btn_export.setObjectName("exportBtn")
-        self.btn_export.clicked.connect(self._export_report)
-        ctrl_bar.addWidget(self.btn_export)
+        header_v.addLayout(cfg_bar)
+        root.addWidget(header_card)
 
-        root_layout.addLayout(ctrl_bar)
-
-        # --- Status & Progress Strip ---
-        status_frame = QFrame()
-        status_frame.setObjectName("statusFrame")
-        status_layout = QHBoxLayout(status_frame)
-        status_layout.setContentsMargins(12, 8, 12, 8)
-        status_layout.setSpacing(16)
+        # === 2. KPI / LIVE STATUS STRIP ===
+        kpi_card = QFrame()
+        kpi_card.setObjectName("surfaceCard")
+        kpi_bar = QHBoxLayout(kpi_card)
+        kpi_bar.setContentsMargins(14, 8, 14, 8)
+        kpi_bar.setSpacing(14)
 
         init_status = (
-            f"SAN SANG — Chon video de bat dau (Model mac dinh: {Path(self.onnx_path).name})"
+            "SẴN SÀNG  —  Chọn video để bắt đầu phân tích"
             if self.onnx_path
-            else "SAN SANG — Chon video & model ONNX de bat dau"
+            else "CHƯA CÓ MODEL  —  Chọn file .onnx để bắt đầu"
         )
         self.lbl_status = QLabel(init_status)
-        self.lbl_status.setObjectName("statusBadgeIdle")
-        status_layout.addWidget(self.lbl_status)
+        self.lbl_status.setObjectName("pillIdle")
+        kpi_bar.addWidget(self.lbl_status)
 
-        self.lbl_fps = QLabel("FPS: --")
-        self.lbl_fps.setFixedWidth(155)
-        status_layout.addWidget(self.lbl_fps)
+        kpi_bar.addStretch(1)
 
-        self.lbl_time = QLabel("Da ghi: 00:00 / 10:00  (Bo qua: 00:00)")
-        status_layout.addWidget(self.lbl_time)
+        self.lbl_fps = QLabel("FPS: --  (-- ms)")
+        self.lbl_fps.setObjectName("kpiChip")
+        self.lbl_fps.setMinimumWidth(142)
+        self.lbl_fps.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        kpi_bar.addWidget(self.lbl_fps)
+
+        self.lbl_active = QLabel("Đã ghi: 00:00 / 10:00")
+        self.lbl_active.setObjectName("kpiChip")
+        self.lbl_active.setMinimumWidth(165)
+        self.lbl_active.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        kpi_bar.addWidget(self.lbl_active)
+
+        self.lbl_skipped = QLabel("Bỏ qua: 00:00")
+        self.lbl_skipped.setObjectName("kpiChipMuted")
+        self.lbl_skipped.setMinimumWidth(112)
+        self.lbl_skipped.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        kpi_bar.addWidget(self.lbl_skipped)
 
         self.progress = QProgressBar()
+        self.progress.setObjectName("mainProgress")
         self.progress.setRange(0, 1000)
         self.progress.setValue(0)
         self.progress.setTextVisible(True)
-        self.progress.setFixedWidth(220)
-        status_layout.addWidget(self.progress)
+        self.progress.setFixedWidth(180)
+        kpi_bar.addWidget(self.progress)
 
-        root_layout.addWidget(status_frame)
+        root.addWidget(kpi_card)
 
-        # --- Main Split View: Video (Left) + 2D Court Heatmap (Right) ---
+        # === 3. MAIN WORKSPACE: VIDEO (LEFT) + 2D HEATMAP & ANALYTICS (RIGHT) ===
         splitter = QSplitter(Qt.Orientation.Horizontal)
+        splitter.setHandleWidth(8)
 
-        self.lbl_video = QLabel("Khung hinh Video\n(Chon video de bat dau)")
+        vid_card = QFrame()
+        vid_card.setObjectName("surfaceCard")
+        vid_v = QVBoxLayout(vid_card)
+        vid_v.setContentsMargins(10, 10, 10, 10)
+        vid_v.setSpacing(6)
+
+        lbl_vid_title = QLabel("LUỒNG VIDEO TRỰC TIẾP")
+        lbl_vid_title.setObjectName("sectionHdr")
+        vid_v.addWidget(lbl_vid_title)
+
+        self.lbl_video = QLabel("Chọn file video cầu lông đánh đơn để bắt đầu theo dõi")
         self.lbl_video.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_video.setObjectName("canvasBox")
+        self.lbl_video.setObjectName("viewportBox")
         self.lbl_video.setMinimumSize(640, 420)
-        splitter.addWidget(self.lbl_video)
+        vid_v.addWidget(self.lbl_video, stretch=1)
+        splitter.addWidget(vid_card)
 
-        right_panel = QWidget()
-        right_layout = QVBoxLayout(right_panel)
-        right_layout.setContentsMargins(0, 0, 0, 0)
-        right_layout.setSpacing(8)
+        right_card = QFrame()
+        right_card.setObjectName("surfaceCard")
+        right_v = QVBoxLayout(right_card)
+        right_v.setContentsMargins(10, 10, 10, 10)
+        right_v.setSpacing(8)
+
+        lbl_hm_title = QLabel("BẢN ĐỒ NHIỆT SÂN ĐƠN BWF (2D)")
+        lbl_hm_title.setObjectName("sectionHdr")
+        right_v.addWidget(lbl_hm_title)
 
         self.lbl_heatmap = QLabel("2D Court Heatmap")
         self.lbl_heatmap.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.lbl_heatmap.setObjectName("canvasBox")
-        self.lbl_heatmap.setMinimumSize(320, 480)
-        right_layout.addWidget(self.lbl_heatmap, stretch=1)
+        self.lbl_heatmap.setObjectName("viewportBox")
+        self.lbl_heatmap.setMinimumSize(300, 390)
+        right_v.addWidget(self.lbl_heatmap, stretch=1)
 
-        self.lbl_stats = QLabel("Thong ke vung hoat dong se cap nhat khi co du lieu...")
-        self.lbl_stats.setObjectName("statsBox")
-        self.lbl_stats.setWordWrap(True)
-        right_layout.addWidget(self.lbl_stats)
+        # Side-by-side zone breakdown cards
+        cards_row = QHBoxLayout()
+        cards_row.setSpacing(8)
+        self.far_card = PlayerZoneCard("VĐV SÂN TRÊN (FAR)", "#38BDF8")
+        self.near_card = PlayerZoneCard("VĐV SÂN DƯỚI (NEAR)", "#F472B6")
+        cards_row.addWidget(self.far_card)
+        cards_row.addWidget(self.near_card)
+        right_v.addLayout(cards_row)
 
-        splitter.addWidget(right_panel)
-        splitter.setSizes([920, 400])
-        root_layout.addWidget(splitter, stretch=1)
+        splitter.addWidget(right_card)
+        splitter.setSizes([910, 440])
+        root.addWidget(splitter, stretch=1)
 
-        # Bottom file info bar
+        # Footer
         self.lbl_files = QLabel(self._format_file_bar())
-        self.lbl_files.setObjectName("mutedLabel")
-        root_layout.addWidget(self.lbl_files)
+        self.lbl_files.setObjectName("footerLabel")
+        root.addWidget(self.lbl_files)
 
-    def _apply_dark_theme(self) -> None:
+    def _apply_design_system(self) -> None:
         self.setStyleSheet(
             """
-            QMainWindow, QWidget { background-color: #14181f; color: #e6edf3; font-family: 'Segoe UI', sans-serif; font-size: 13px; }
-            QPushButton { background-color: #242c37; border: 1px solid #384352; border-radius: 6px; padding: 7px 14px; font-weight: 600; }
-            QPushButton:hover { background-color: #2f3a48; }
-            QPushButton:disabled { color: #6e7681; background-color: #1b2028; }
-            QPushButton#primaryBtn { background-color: #1f883d; border-color: #2ea043; color: #ffffff; }
-            QPushButton#primaryBtn:hover { background-color: #239a44; }
-            QPushButton#exportBtn { background-color: #1f6feb; border-color: #388bfd; color: #ffffff; }
-            QPushButton#exportBtn:hover { background-color: #388bfd; }
-            QComboBox, QDoubleSpinBox { background-color: #1c2128; border: 1px solid #384352; border-radius: 5px; padding: 5px 8px; }
-            QFrame#statusFrame { background-color: #1c2128; border: 1px solid #30363d; border-radius: 8px; }
-            QLabel#canvasBox { background-color: #0d1117; border: 1px solid #30363d; border-radius: 8px; color: #8b949e; }
-            QLabel#statsBox { background-color: #1c2128; border: 1px solid #30363d; border-radius: 8px; padding: 8px 10px; font-size: 12px; color: #c9d1d9; }
-            QLabel#mutedLabel { color: #8b949e; font-size: 12px; }
-            QLabel#statusBadgeIdle { color: #8b949e; font-weight: 700; }
-            QLabel#statusBadgeRec { color: #3fb950; font-weight: 700; }
-            QLabel#statusBadgePaused { color: #f0883e; font-weight: 700; }
-            QProgressBar { background-color: #0d1117; border: 1px solid #30363d; border-radius: 5px; text-align: center; height: 20px; }
-            QProgressBar::chunk { background-color: #2ea043; border-radius: 4px; }
+            QMainWindow, QWidget {
+                background-color: #0B1120;
+                color: #F8FAFC;
+                font-family: 'Segoe UI', sans-serif;
+                font-size: 13px;
+            }
+            QFrame#surfaceCard {
+                background-color: #111827;
+                border: 1px solid #1E293B;
+                border-radius: 10px;
+            }
+            QFrame#zoneCard {
+                background-color: #0F172A;
+                border: 1px solid #1E293B;
+                border-radius: 8px;
+            }
+            QFrame#divider {
+                background-color: #1E293B;
+                max-height: 1px;
+            }
+            QLabel#brandTitle {
+                font-size: 14px;
+                font-weight: 800;
+                letter-spacing: 0.9px;
+                color: #F8FAFC;
+            }
+            QLabel#brandSub {
+                font-size: 11px;
+                color: #94A3B8;
+            }
+            QLabel#sectionHdr {
+                font-size: 11px;
+                font-weight: 700;
+                letter-spacing: 0.8px;
+                color: #94A3B8;
+                padding-left: 2px;
+            }
+            QLabel#zoneLabel {
+                font-size: 11px;
+                color: #CBD5E1;
+            }
+            QLabel#monoSmall {
+                font-family: 'Consolas', 'Fira Code', monospace;
+                font-size: 11px;
+                font-weight: 700;
+                color: #F8FAFC;
+            }
+            QLabel#footerLabel {
+                font-size: 12px;
+                color: #64748B;
+                padding-left: 2px;
+            }
+            QPushButton#primaryBtn {
+                background-color: #2563EB;
+                border: 1px solid #3B82F6;
+                border-radius: 7px;
+                padding: 7px 18px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+            QPushButton#primaryBtn:hover { background-color: #1D4ED8; }
+            QPushButton#primaryBtn:disabled { background-color: #1E293B; border-color: #334155; color: #64748B; }
+            QPushButton#accentBtn {
+                background-color: #D97706;
+                border: 1px solid #F59E0B;
+                border-radius: 7px;
+                padding: 7px 14px;
+                font-weight: 700;
+                color: #FFFFFF;
+            }
+            QPushButton#accentBtn:hover { background-color: #B45309; }
+            QPushButton#secondaryBtn {
+                background-color: #1E293B;
+                border: 1px solid #334155;
+                border-radius: 7px;
+                padding: 7px 14px;
+                font-weight: 600;
+                color: #E2E8F0;
+            }
+            QPushButton#secondaryBtn:hover { background-color: #273449; border-color: #475569; }
+            QPushButton#secondaryBtn:disabled { background-color: #111827; border-color: #1E293B; color: #475569; }
+            QPushButton#ghostBtn {
+                background-color: transparent;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 5px 10px;
+                font-size: 12px;
+                font-weight: 600;
+                color: #94A3B8;
+            }
+            QPushButton#ghostBtn:hover { background-color: #1E293B; color: #F8FAFC; }
+            QComboBox, QDoubleSpinBox {
+                background-color: #0B1120;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                padding: 4px 8px;
+                color: #F8FAFC;
+                font-weight: 500;
+            }
+            QComboBox:focus, QDoubleSpinBox:focus { border-color: #3B82F6; }
+            QCheckBox {
+                spacing: 7px;
+                color: #E2E8F0;
+                font-weight: 500;
+            }
+            QCheckBox::indicator {
+                width: 16px;
+                height: 16px;
+                border-radius: 4px;
+                border: 1px solid #475569;
+                background-color: #0B1120;
+            }
+            QCheckBox::indicator:checked {
+                background-color: #2563EB;
+                border-color: #3B82F6;
+            }
+            QLabel#viewportBox {
+                background-color: #060913;
+                border: 1px solid #1E293B;
+                border-radius: 8px;
+                color: #64748B;
+            }
+            QLabel#kpiChip {
+                background-color: #0F172A;
+                border: 1px solid #1E293B;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-family: 'Consolas', 'Fira Code', monospace;
+                font-size: 12px;
+                font-weight: 700;
+                color: #E2E8F0;
+            }
+            QLabel#kpiChipMuted {
+                background-color: #0F172A;
+                border: 1px solid #1E293B;
+                border-radius: 6px;
+                padding: 4px 10px;
+                font-family: 'Consolas', 'Fira Code', monospace;
+                font-size: 12px;
+                font-weight: 600;
+                color: #94A3B8;
+            }
+            QLabel#pillIdle {
+                background-color: #1E293B;
+                color: #CBD5E1;
+                border-radius: 12px;
+                padding: 4px 12px;
+                font-weight: 700;
+                font-size: 12px;
+            }
+            QLabel#pillRec {
+                background-color: rgba(37, 99, 235, 0.22);
+                color: #60A5FA;
+                border: 1px solid rgba(59, 130, 246, 0.55);
+                border-radius: 12px;
+                padding: 4px 12px;
+                font-weight: 700;
+                font-size: 12px;
+            }
+            QLabel#pillPaused {
+                background-color: rgba(217, 119, 6, 0.22);
+                color: #FBBF24;
+                border: 1px solid rgba(245, 158, 11, 0.55);
+                border-radius: 12px;
+                padding: 4px 12px;
+                font-weight: 700;
+                font-size: 12px;
+            }
+            QProgressBar#mainProgress {
+                background-color: #0B1120;
+                border: 1px solid #334155;
+                border-radius: 6px;
+                text-align: center;
+                height: 20px;
+                font-family: 'Consolas', monospace;
+                font-size: 11px;
+                font-weight: 700;
+                color: #F8FAFC;
+            }
+            QProgressBar#mainProgress::chunk {
+                background-color: #2563EB;
+                border-radius: 5px;
+            }
             """
         )
 
     def _format_file_bar(self) -> str:
-        v = Path(self.video_path).name if self.video_path else "(chua chon)"
-        m = Path(self.onnx_path).name if self.onnx_path else "(chua chon)"
-        return f"Video: {v}   |   Model ONNX: {m}"
+        v = Path(self.video_path).name if self.video_path else "(chưa chọn video)"
+        m = Path(self.onnx_path).name if self.onnx_path else "(chưa có model)"
+        return f"Video: {v}    |    Model mặc định: {m}"
 
     def _current_mode_key(self) -> str:
-        idx = self.combo_mode.currentIndex()
-        return ("both", "far", "near")[idx]
+        return ("both", "far", "near")[self.combo_mode.currentIndex()]
+
+    def _current_palette_key(self) -> str:
+        return ("fire", "plasma", "cobalt")[self.combo_palette.currentIndex()]
 
     def _current_target_fps(self) -> float:
-        idx = self.combo_fps.currentIndex()
-        return (25.0, 24.0, 30.0, 0.0)[idx]
+        return (25.0, 24.0, 30.0, 0.0)[self.combo_fps.currentIndex()]
 
     def _on_fps_changed(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.set_target_fps(self._current_target_fps())
 
-    def _choose_video(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Chon Video Cau Long", str(ROOT_DIR / "data"), "Video (*.mp4 *.mkv *.avi *.mov)"
-        )
-        if path:
-            self.video_path = path
-            self.lbl_files.setText(self._format_file_bar())
+    def _on_pause_out_toggled(self, checked: bool) -> None:
+        self.engine.pause_if_player_out = bool(checked)
 
-    def _choose_model(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(
-            self, "Chon Model ONNX", str(ROOT_DIR / "weights"), "ONNX Model (*.onnx)"
-        )
-        if path:
-            self.onnx_path = path
-            self.lbl_files.setText(self._format_file_bar())
+    def _on_palette_changed(self) -> None:
+        pal = self._current_palette_key()
+        if self.worker is not None and self.worker.isRunning():
+            self.worker.set_palette(pal)
+        else:
+            self._refresh_empty_heatmap()
 
     def _on_mode_changed(self) -> None:
         mode = self._current_mode_key()
@@ -444,8 +761,27 @@ class MainWindow(QMainWindow):
         else:
             self._refresh_empty_heatmap()
 
+    def _choose_video(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn Video Cầu Lông", str(ROOT_DIR / "data"), "Video (*.mp4 *.mkv *.avi *.mov)"
+        )
+        if path:
+            self.video_path = path
+            self.lbl_files.setText(self._format_file_bar())
+
+    def _choose_model(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self, "Chọn Model ONNX", str(ROOT_DIR / "weights"), "ONNX Model (*.onnx)"
+        )
+        if path:
+            self.onnx_path = path
+            self.lbl_files.setText(self._format_file_bar())
+
     def _refresh_empty_heatmap(self) -> None:
-        hm = self.engine.render_heatmap(mode=self._current_mode_key())
+        hm = self.engine.render_heatmap(
+            mode=self._current_mode_key(),
+            palette=self._current_palette_key(),
+        )
         self._set_pixmap_fit(self.lbl_heatmap, bgr_to_qimage(hm))
 
     def _set_pixmap_fit(self, label: QLabel, img: QImage) -> None:
@@ -457,31 +793,42 @@ class MainWindow(QMainWindow):
         )
         label.setPixmap(scaled)
 
+    def _set_status_pill(self, text: str, obj_name: str) -> None:
+        self.lbl_status.setText(text)
+        if self.lbl_status.objectName() != obj_name:
+            self.lbl_status.setObjectName(obj_name)
+            self.lbl_status.style().unpolish(self.lbl_status)
+            self.lbl_status.style().polish(self.lbl_status)
+
     def _start_or_resume(self) -> None:
         if not self.video_path:
-            QMessageBox.warning(self, "Thieu Video", "Hay chon file video cau long truoc.")
+            QMessageBox.warning(self, "Thiếu Video", "Hãy chọn file video cầu lông trước.")
             return
         if not self.onnx_path:
             QMessageBox.warning(
                 self,
-                "Thieu Model ONNX",
-                "Hay chon file .onnx da export tu Module 2 (vd: weights/badminton_net.onnx).",
+                "Thiếu Model ONNX",
+                "Hãy chọn file .onnx đã export từ Module 2 (vd: weights/badminton_net.onnx).",
             )
             return
 
         if self.worker is not None and self.worker.isRunning():
             self._is_paused = False
             self.worker.set_paused(False)
-            self.btn_pause.setText("Tam dung")
+            self.btn_pause.setText("Tạm dừng")
             return
 
-        self.engine = BadmintonHeatmapEngine(target_minutes=float(self.spin_minutes.value()))
+        self.engine = BadmintonHeatmapEngine(
+            target_minutes=float(self.spin_minutes.value()),
+            pause_if_player_out=self.chk_pause_out.isChecked(),
+        )
         self._is_paused = False
         self.worker = VideoInferenceWorker(
             video_path=self.video_path,
             onnx_path=self.onnx_path,
             engine=self.engine,
             heatmap_mode=self._current_mode_key(),
+            palette=self._current_palette_key(),
             target_fps=self._current_target_fps(),
         )
         self.worker.frame_ready.connect(self._on_frame_ready)
@@ -491,7 +838,7 @@ class MainWindow(QMainWindow):
 
         self.btn_start.setEnabled(False)
         self.btn_pause.setEnabled(True)
-        self.btn_pause.setText("Tam dung")
+        self.btn_pause.setText("Tạm dừng")
         self.spin_minutes.setEnabled(False)
 
     def _toggle_pause(self) -> None:
@@ -499,7 +846,7 @@ class MainWindow(QMainWindow):
             return
         self._is_paused = not self._is_paused
         self.worker.set_paused(self._is_paused)
-        self.btn_pause.setText("Tiep tuc" if self._is_paused else "Tam dung")
+        self.btn_pause.setText("Tiếp tục" if self._is_paused else "Tạm dừng")
 
     def _reset_all(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -510,11 +857,12 @@ class MainWindow(QMainWindow):
         self.btn_pause.setEnabled(False)
         self.spin_minutes.setEnabled(True)
         self.progress.setValue(0)
-        self.lbl_fps.setText("FPS: --")
-        self.lbl_time.setText(f"Da ghi: 00:00 / {self._fmt_sec(self.spin_minutes.value() * 60)}  (Bo qua: 00:00)")
-        self.lbl_status.setText("DA DAT LAI — San sang chay moi")
-        self.lbl_status.setObjectName("statusBadgeIdle")
-        self.lbl_status.style().polish(self.lbl_status)
+        self.lbl_fps.setText("FPS: --  (-- ms)")
+        self.lbl_active.setText(f"Đã ghi: 00:00 / {self._fmt_sec(self.spin_minutes.value() * 60)}")
+        self.lbl_skipped.setText("Bỏ qua: 00:00")
+        self.far_card.reset_stats()
+        self.near_card.reset_stats()
+        self._set_status_pill("ĐÃ ĐẶT LẠI  —  Sẵn sàng chạy mới", "pillIdle")
         self._refresh_empty_heatmap()
 
     def _on_frame_ready(self, video_img: QImage, heatmap_img, info: dict) -> None:
@@ -522,33 +870,26 @@ class MainWindow(QMainWindow):
         if heatmap_img is not None:
             self._set_pixmap_fit(self.lbl_heatmap, heatmap_img)
 
-        self.lbl_fps.setText(f"FPS: {info['fps']:.1f} ({info['infer_ms']:.0f}ms)")
+        self.lbl_fps.setText(f"FPS: {info['fps']:.1f}  ({info['infer_ms']:.0f} ms)")
         act = info["active_sec"]
         tgt = max(1.0, info["target_sec"])
         psd = info["paused_sec"]
-        self.lbl_time.setText(f"Da ghi: {self._fmt_sec(act)} / {self._fmt_sec(tgt)}  (Bo qua: {self._fmt_sec(psd)})")
+        self.lbl_active.setText(f"Đã ghi: {self._fmt_sec(act)} / {self._fmt_sec(tgt)}")
+        self.lbl_skipped.setText(f"Bỏ qua: {self._fmt_sec(psd)}")
         self.progress.setValue(min(1000, int(1000.0 * act / tgt)))
 
         if info["is_recording"]:
-            self.lbl_status.setText(f"● DANG GHI HEATMAP (p={info['valid_prob']:.2f})")
-            self.lbl_status.setObjectName("statusBadgeRec")
+            self._set_status_pill(f"ĐANG GHI HEATMAP  (p={info['valid_prob']:.2f})", "pillRec")
         else:
-            self.lbl_status.setText(f"⏸ TU DONG TAM DUNG — {info['pause_reason']}")
-            self.lbl_status.setObjectName("statusBadgePaused")
-        self.lbl_status.style().polish(self.lbl_status)
+            self._set_status_pill(f"TẠM DỪNG  —  {info['pause_reason']}", "pillPaused")
 
-        # Update zone stats text periodically
         if self.engine.recorded_frames % 25 == 0 and self.engine.recorded_frames > 0:
             self._update_stats_box()
 
     def _update_stats_box(self) -> None:
         st = self.engine.compute_zone_stats()
-        f = st["far_player"]
-        n = st["near_player"]
-        self.lbl_stats.setText(
-            f"VDV San Tren (FAR):  Truoc {f['front_pct']}% | Giua {f['mid_pct']}% | Sau {f['back_pct']}%\n"
-            f"VDV San Duoi (NEAR): Truoc {n['front_pct']}% | Giua {n['mid_pct']}% | Sau {n['back_pct']}%"
-        )
+        self.far_card.update_stats(st["far_player"])
+        self.near_card.update_stats(st["near_player"])
 
     def _on_finished(self, msg: str) -> None:
         self.btn_start.setEnabled(True)
@@ -556,29 +897,41 @@ class MainWindow(QMainWindow):
         self.spin_minutes.setEnabled(True)
         self._update_stats_box()
         self._refresh_empty_heatmap()
-        self.lbl_status.setText(f"✔ HOAN TAT — {msg}")
-        self.lbl_status.setObjectName("statusBadgeRec")
-        self.lbl_status.style().polish(self.lbl_status)
+        self._set_status_pill(f"HOÀN TẤT  —  {msg}", "pillRec")
 
     def _on_error(self, msg: str) -> None:
         self.btn_start.setEnabled(True)
         self.btn_pause.setEnabled(False)
         self.spin_minutes.setEnabled(True)
-        QMessageBox.critical(self, "Loi", msg)
+        QMessageBox.critical(self, "Lỗi", msg)
 
     def _export_report(self) -> None:
         if self.engine.recorded_frames == 0:
-            QMessageBox.information(self, "Chua co du lieu", "Chua co frame heatmap nao duoc ghi de xuat.")
+            QMessageBox.information(self, "Chưa có dữ liệu", "Chưa có frame heatmap nào được ghi để xuất.")
             return
-        out_dir = QFileDialog.getExistingDirectory(self, "Chon thu muc luu Bao Cao Heatmap", str(ROOT_DIR))
+        out_dir = QFileDialog.getExistingDirectory(self, "Chọn thư mục lưu Báo Cáo Heatmap", str(ROOT_DIR))
         if not out_dir:
             return
         prefix = Path(self.video_path).stem if self.video_path else "badminton"
-        paths = self.engine.export_report(out_dir, prefix=prefix)
+        # Export using the currently selected green-free palette
+        pal = self._current_palette_key()
+        paths = {}
+        out_p = Path(out_dir)
+        out_p.mkdir(parents=True, exist_ok=True)
+        for mode in ("both", "far", "near"):
+            img = self.engine.render_heatmap(mode=mode, palette=pal)
+            p = out_p / f"{prefix}_{mode}.png"
+            cv2.imwrite(str(p), img)
+            paths[f"png_{mode}"] = p
+        extra = self.engine.export_report(out_dir, prefix=prefix)
+        # Overwrite PNGs with selected palette
+        for mode in ("both", "far", "near"):
+            img = self.engine.render_heatmap(mode=mode, palette=pal)
+            cv2.imwrite(str(extra[f"png_{mode}"]), img)
         QMessageBox.information(
             self,
-            "Xuat bao cao thanh cong",
-            "Da luu:\n" + "\n".join(f"- {p.name}" for p in paths.values()),
+            "Xuất báo cáo thành công",
+            "Đã lưu:\n" + "\n".join(f"- {p.name}" for p in extra.values()),
         )
 
     @staticmethod
