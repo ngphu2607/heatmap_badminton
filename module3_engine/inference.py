@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 from dataclasses import dataclass
 from pathlib import Path
 from typing import List, Optional, Tuple
@@ -57,9 +58,10 @@ def decode_heatmaps_subpixel(
         patch = hm[y0:y1, x0:x1]
         total = float(patch.sum())
         if total > 1e-6:
-            yy, xx = np.mgrid[y0:y1, x0:x1]
-            sub_x = float((patch * xx).sum() / total)
-            sub_y = float((patch * yy).sum() / total)
+            col_sums = patch.sum(axis=0)
+            row_sums = patch.sum(axis=1)
+            sub_x = float(np.dot(col_sums, np.arange(x0, x1, dtype=np.float32)) / total)
+            sub_y = float(np.dot(row_sums, np.arange(y0, y1, dtype=np.float32)) / total)
         else:
             sub_x, sub_y = float(px), float(py)
 
@@ -109,8 +111,15 @@ class BadmintonOnnxDetector:
 
         sess_opts = ort.SessionOptions()
         sess_opts.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
+        sess_opts.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
+        sess_opts.inter_op_num_threads = 1
+        sess_opts.enable_mem_pattern = True
+        sess_opts.enable_cpu_mem_arena = True
         if num_threads is not None and num_threads > 0:
             sess_opts.intra_op_num_threads = num_threads
+        else:
+            # Cap threads to avoid contention with FFmpeg video decode & Qt GUI
+            sess_opts.intra_op_num_threads = min(4, max(2, (os.cpu_count() or 4) // 2))
 
         self.session = ort.InferenceSession(
             str(self.onnx_path),
@@ -119,11 +128,24 @@ class BadmintonOnnxDetector:
         )
         self.input_name = self.session.get_inputs()[0].name
 
+        # Precompute 256-entry float32 LUTs per RGB channel & reusable NCHW input buffer
+        vals = np.arange(256, dtype=np.float32) * (1.0 / 255.0)
+        self._lut_r = ((vals - float(self.mean[0])) / float(self.std[0])).astype(np.float32)
+        self._lut_g = ((vals - float(self.mean[1])) / float(self.std[1])).astype(np.float32)
+        self._lut_b = ((vals - float(self.mean[2])) / float(self.std[2])).astype(np.float32)
+        self._input_buf = np.empty((1, 3, self.input_h, self.input_w), dtype=np.float32)
+
+        # Warm up ONNX arena/kernels once so frame 1 has no cold-start spike
+        self._input_buf.fill(0.0)
+        self.session.run(None, {self.input_name: self._input_buf})
+
     def preprocess(self, frame_bgr: np.ndarray) -> np.ndarray:
         resized = cv2.resize(frame_bgr, (self.input_w, self.input_h), interpolation=cv2.INTER_LINEAR)
-        rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB).astype(np.float32) * (1.0 / 255.0)
-        norm = (rgb - self.mean) / self.std
-        return np.transpose(norm, (2, 0, 1))[None, :, :, :].astype(np.float32)
+        buf = self._input_buf[0]
+        np.take(self._lut_r, resized[:, :, 2], out=buf[0])
+        np.take(self._lut_g, resized[:, :, 1], out=buf[1])
+        np.take(self._lut_b, resized[:, :, 0], out=buf[2])
+        return self._input_buf
 
     def predict(self, frame_bgr: np.ndarray) -> FramePrediction:
         orig_h, orig_w = frame_bgr.shape[:2]

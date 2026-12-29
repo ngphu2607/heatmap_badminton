@@ -4,12 +4,14 @@ Features:
 - App Shell + Data-Dense Dashboard layout (Cobalt Blue #2563EB + Amber #F59E0B + Dark Slate)
 - Green-free high-contrast Heatmap palettes (Fire / Plasma / Cobalt) so density never blends into the green court
 - Automatic court detection + 3-layer Auto-Pause (Replay / Break / Player out of court)
-- Drift-free 24/25/30 FPS playback pacing on CPU (>=24 FPS)
+- Drift-free native-FPS playback pacing (24-60 FPS) with auto frame-skip on CPU
 """
 
 from __future__ import annotations
 
+import queue
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Optional
@@ -70,7 +72,7 @@ class VideoInferenceWorker(QThread):
         engine: BadmintonHeatmapEngine,
         heatmap_mode: str = "both",
         palette: str = "fire",
-        target_fps: float = 25.0,
+        target_fps: float = -1.0,
         parent=None,
     ):
         super().__init__(parent)
@@ -82,6 +84,13 @@ class VideoInferenceWorker(QThread):
         self.target_fps = target_fps
         self._stop_flag = False
         self._paused = False
+        self._ui_pending = 0
+        self._ui_lock = threading.Lock()
+
+    def ack_frame(self) -> None:
+        with self._ui_lock:
+            if self._ui_pending > 0:
+                self._ui_pending -= 1
 
     def set_heatmap_mode(self, mode: str) -> None:
         self.heatmap_mode = mode
@@ -110,45 +119,129 @@ class VideoInferenceWorker(QThread):
             self.error_occurred.emit(f"Không mở được video:\n{self.video_path}")
             return
 
-        video_fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-        dt = 1.0 / float(video_fps)
+        raw_fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+        if not np.isfinite(raw_fps) or raw_fps < 1.0 or raw_fps > 240.0:
+            video_fps = 30.0
+        else:
+            video_fps = raw_fps
+        base_dt = 1.0 / video_fps
+        max_skip = max(1, int(round(video_fps * 0.25)))
         frame_idx = 0
         fps_ema = 0.0
         last_heatmap_render_t = 0.0
-        next_frame_t = time.perf_counter()
-        last_emit_t = time.perf_counter()
+
+        # Dedicated background decode thread overlaps H.264/FFmpeg decode with ONNX inference
+        frame_queue: queue.Queue = queue.Queue(maxsize=4)
+        reader_stop = threading.Event()
+
+        def _reader_loop() -> None:
+            r_idx = 0
+            while not reader_stop.is_set():
+                ok_r, frm = cap.read()
+                if not ok_r or frm is None:
+                    while not reader_stop.is_set():
+                        try:
+                            frame_queue.put((None, None), timeout=0.05)
+                            break
+                        except queue.Full:
+                            continue
+                    return
+                r_idx += 1
+                while not reader_stop.is_set():
+                    try:
+                        frame_queue.put((r_idx, frm), timeout=0.05)
+                        break
+                    except queue.Full:
+                        continue
+
+        reader_thread = threading.Thread(target=_reader_loop, name="VideoDecodeReader", daemon=True)
+        reader_thread.start()
+
+        playback_start_t = time.perf_counter()
+        playback_start_frame = 0
+        next_frame_t = playback_start_t
+        last_emit_t = playback_start_t
+        prev_is_auto = self.target_fps < 0
 
         try:
             while not self._stop_flag:
                 if self._paused:
                     self.msleep(20)
-                    next_frame_t = time.perf_counter()
-                    last_emit_t = next_frame_t
+                    now_resume = time.perf_counter()
+                    playback_start_t = now_resume
+                    playback_start_frame = frame_idx
+                    next_frame_t = now_resume
+                    last_emit_t = now_resume
                     continue
 
-                t0 = time.perf_counter()
-                ok, frame = cap.read()
-                if not ok or frame is None:
+                is_auto = self.target_fps < 0
+                if is_auto != prev_is_auto:
+                    prev_is_auto = is_auto
+                    now_sw = time.perf_counter()
+                    playback_start_t = now_sw
+                    playback_start_frame = frame_idx
+                    next_frame_t = now_sw
+
+                # Pull next pre-decoded frame from async reader queue
+                item = None
+                while not self._stop_flag and not self._paused:
+                    try:
+                        item = frame_queue.get(timeout=0.05)
+                        break
+                    except queue.Empty:
+                        continue
+                if self._stop_flag or self._paused or item is None:
+                    continue
+
+                q_idx, frame = item
+                if q_idx is None or frame is None:
                     self.finished_run.emit("Đã đọc hết video.")
                     break
 
-                frame_idx += 1
+                t0 = time.perf_counter()
+                if is_auto:
+                    expected_frame = playback_start_frame + int((t0 - playback_start_t) * video_fps)
+                    dropped = 0
+                    eof = False
+                    while q_idx < expected_frame and dropped < max_skip:
+                        try:
+                            nxt_idx, nxt_frm = frame_queue.get_nowait()
+                        except queue.Empty:
+                            break
+                        if nxt_idx is None or nxt_frm is None:
+                            eof = True
+                            break
+                        q_idx, frame = nxt_idx, nxt_frm
+                        dropped += 1
+                    if eof:
+                        self.finished_run.emit("Đã đọc hết video.")
+                        break
+                    if (expected_frame - q_idx) > max_skip:
+                        # Re-anchor clock after a sudden OS/CPU stall instead of jumping far ahead
+                        playback_start_t = t0
+                        playback_start_frame = q_idx
+
+                step_frames = max(1, q_idx - frame_idx)
+                frame_idx = q_idx
+                step_dt = step_frames * base_dt
                 h, w = frame.shape[:2]
                 pred = detector.predict(frame)
                 step = self.engine.update(
                     pred,
                     frame_w=w,
                     frame_h=h,
-                    dt_seconds=dt,
-                    timestamp_sec=frame_idx * dt,
+                    dt_seconds=step_dt,
+                    timestamp_sec=frame_idx * base_dt,
                 )
 
-                preview = frame
                 if w > 960:
                     scale = 960.0 / w
-                    preview = cv2.resize(frame, (960, int(round(h * scale))), interpolation=cv2.INTER_AREA)
+                    preview = cv2.resize(frame, (960, int(round(h * scale))), interpolation=cv2.INTER_LINEAR)
+                    in_place = True
                 else:
                     scale = 1.0
+                    preview = frame
+                    in_place = False
 
                 if step.is_recording and step.smoothed_corners is not None:
                     preview = draw_court_overlay(
@@ -157,8 +250,12 @@ class VideoInferenceWorker(QThread):
                         pred.far_foot,
                         pred.near_foot,
                         scale=scale,
+                        H_court_to_img=step.H_court_to_img,
+                        in_place=in_place,
                     )
                 else:
+                    if not in_place:
+                        preview = preview.copy()
                     cv2.rectangle(preview, (3, 3), (preview.shape[1] - 4, preview.shape[0] - 4), (11, 158, 245), 4)
 
                 now = time.perf_counter()
@@ -175,7 +272,16 @@ class VideoInferenceWorker(QThread):
 
                 infer_elapsed = max(1e-6, time.perf_counter() - t0)
 
-                if self.target_fps > 0:
+                if is_auto:
+                    target_t = playback_start_t + (frame_idx - playback_start_frame) * base_dt
+                    rem = target_t - time.perf_counter()
+                    if rem > 0.016:
+                        self.msleep(int((rem - 0.012) * 1000.0))
+                    while time.perf_counter() < target_t:
+                        if self._stop_flag:
+                            break
+                        time.sleep(0)
+                elif self.target_fps > 0:
                     target_dt = 1.0 / self.target_fps
                     next_frame_t += target_dt
                     now_p = time.perf_counter()
@@ -196,17 +302,26 @@ class VideoInferenceWorker(QThread):
                 inst_fps = 1.0 / frame_dt
                 fps_ema = inst_fps if fps_ema == 0.0 else (0.85 * fps_ema + 0.15 * inst_fps)
 
-                info = {
-                    "fps": fps_ema,
-                    "infer_ms": infer_elapsed * 1000.0,
-                    "is_recording": step.is_recording,
-                    "pause_reason": step.pause_reason,
-                    "active_sec": step.active_seconds,
-                    "target_sec": step.target_seconds,
-                    "paused_sec": self.engine.paused_seconds,
-                    "valid_prob": pred.valid_prob,
-                }
-                self.frame_ready.emit(bgr_to_qimage(preview), heatmap_qimg, info)
+                should_emit = True
+                with self._ui_lock:
+                    if self._ui_pending >= 2 and not step.reached_target:
+                        should_emit = False
+                    else:
+                        self._ui_pending += 1
+
+                if should_emit:
+                    info = {
+                        "fps": fps_ema,
+                        "video_fps": video_fps,
+                        "infer_ms": infer_elapsed * 1000.0,
+                        "is_recording": step.is_recording,
+                        "pause_reason": step.pause_reason,
+                        "active_sec": step.active_seconds,
+                        "target_sec": step.target_seconds,
+                        "paused_sec": self.engine.paused_seconds,
+                        "valid_prob": pred.valid_prob,
+                    }
+                    self.frame_ready.emit(bgr_to_qimage(preview), heatmap_qimg, info)
 
                 if step.reached_target:
                     self.finished_run.emit(
@@ -214,6 +329,13 @@ class VideoInferenceWorker(QThread):
                     )
                     break
         finally:
+            reader_stop.set()
+            while True:
+                try:
+                    frame_queue.get_nowait()
+                except queue.Empty:
+                    break
+            reader_thread.join(timeout=1.5)
             cap.release()
 
 
@@ -286,6 +408,7 @@ class MainWindow(QMainWindow):
 
         self._build_ui()
         self._apply_design_system()
+        self._update_action_buttons()
         self._refresh_empty_heatmap()
 
     def _find_default_onnx(self) -> Optional[str]:
@@ -352,6 +475,7 @@ class MainWindow(QMainWindow):
 
         self.btn_start = QPushButton("Bắt đầu")
         self.btn_start.setObjectName("primaryBtn")
+        self.btn_start.setEnabled(False)
         self._make_clickable(self.btn_start)
         self.btn_start.clicked.connect(self._start_or_resume)
         top_bar.addWidget(self.btn_start)
@@ -365,12 +489,14 @@ class MainWindow(QMainWindow):
 
         self.btn_reset = QPushButton("Đặt lại")
         self.btn_reset.setObjectName("secondaryBtn")
+        self.btn_reset.setEnabled(False)
         self._make_clickable(self.btn_reset)
         self.btn_reset.clicked.connect(self._reset_all)
         top_bar.addWidget(self.btn_reset)
 
         self.btn_export = QPushButton("Xuất Báo Cáo")
         self.btn_export.setObjectName("accentBtn")
+        self.btn_export.setEnabled(False)
         self._make_clickable(self.btn_export)
         self.btn_export.clicked.connect(self._export_report)
         top_bar.addWidget(self.btn_export)
@@ -397,8 +523,8 @@ class MainWindow(QMainWindow):
 
         cfg_bar.addWidget(QLabel("Tốc độ:"))
         self.combo_fps = QComboBox()
-        self.combo_fps.addItems(["25 FPS", "24 FPS", "30 FPS", "Tối đa"])
-        self.combo_fps.setFixedWidth(96)
+        self.combo_fps.addItems(["Theo video", "24 FPS", "25 FPS", "30 FPS", "60 FPS", "Tối đa"])
+        self.combo_fps.setFixedWidth(108)
         self._make_clickable(self.combo_fps)
         self.combo_fps.currentIndexChanged.connect(self._on_fps_changed)
         cfg_bar.addWidget(self.combo_fps)
@@ -456,7 +582,7 @@ class MainWindow(QMainWindow):
 
         self.lbl_fps = QLabel("FPS: --  (-- ms)")
         self.lbl_fps.setObjectName("kpiChip")
-        self.lbl_fps.setMinimumWidth(142)
+        self.lbl_fps.setMinimumWidth(168)
         self.lbl_fps.setAlignment(Qt.AlignmentFlag.AlignCenter)
         kpi_bar.addWidget(self.lbl_fps)
 
@@ -611,6 +737,7 @@ class MainWindow(QMainWindow):
                 color: #FFFFFF;
             }
             QPushButton#accentBtn:hover { background-color: #B45309; }
+            QPushButton#accentBtn:disabled { background-color: #1E293B; border-color: #334155; color: #64748B; }
             QPushButton#secondaryBtn {
                 background-color: #1E293B;
                 border: 1px solid #334155;
@@ -738,7 +865,7 @@ class MainWindow(QMainWindow):
         return ("fire", "plasma", "cobalt")[self.combo_palette.currentIndex()]
 
     def _current_target_fps(self) -> float:
-        return (25.0, 24.0, 30.0, 0.0)[self.combo_fps.currentIndex()]
+        return (-1.0, 24.0, 25.0, 30.0, 60.0, 0.0)[self.combo_fps.currentIndex()]
 
     def _on_fps_changed(self) -> None:
         if self.worker is not None and self.worker.isRunning():
@@ -761,6 +888,17 @@ class MainWindow(QMainWindow):
         else:
             self._refresh_empty_heatmap()
 
+    def _update_action_buttons(self, running: Optional[bool] = None) -> None:
+        if running is None:
+            running = self.worker is not None and self.worker.isRunning()
+        has_video = bool(self.video_path)
+        has_data = self.engine.recorded_frames > 0
+        self.btn_start.setEnabled(has_video and not running)
+        self.btn_pause.setEnabled(running)
+        self.btn_reset.setEnabled(running or has_data)
+        self.btn_export.setEnabled(has_data and (not running or self._is_paused))
+        self.spin_minutes.setEnabled(not running)
+
     def _choose_video(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
             self, "Chọn Video Cầu Lông", str(ROOT_DIR / "data"), "Video (*.mp4 *.mkv *.avi *.mov)"
@@ -768,6 +906,9 @@ class MainWindow(QMainWindow):
         if path:
             self.video_path = path
             self.lbl_files.setText(self._format_file_bar())
+            if self.worker is None or not self.worker.isRunning():
+                self._set_status_pill("ĐÃ NẠP VIDEO  —  Nhấn Bắt đầu để phân tích", "pillIdle")
+            self._update_action_buttons()
 
     def _choose_model(self) -> None:
         path, _ = QFileDialog.getOpenFileName(
@@ -836,10 +977,8 @@ class MainWindow(QMainWindow):
         self.worker.error_occurred.connect(self._on_error)
         self.worker.start()
 
-        self.btn_start.setEnabled(False)
-        self.btn_pause.setEnabled(True)
         self.btn_pause.setText("Tạm dừng")
-        self.spin_minutes.setEnabled(False)
+        self._update_action_buttons(running=True)
 
     def _toggle_pause(self) -> None:
         if self.worker is None or not self.worker.isRunning():
@@ -847,15 +986,15 @@ class MainWindow(QMainWindow):
         self._is_paused = not self._is_paused
         self.worker.set_paused(self._is_paused)
         self.btn_pause.setText("Tiếp tục" if self._is_paused else "Tạm dừng")
+        self._update_action_buttons()
 
     def _reset_all(self) -> None:
         if self.worker is not None and self.worker.isRunning():
             self.worker.stop()
             self.worker.wait(2000)
+        self._is_paused = False
         self.engine.reset()
-        self.btn_start.setEnabled(True)
-        self.btn_pause.setEnabled(False)
-        self.spin_minutes.setEnabled(True)
+        self.btn_pause.setText("Tạm dừng")
         self.progress.setValue(0)
         self.lbl_fps.setText("FPS: --  (-- ms)")
         self.lbl_active.setText(f"Đã ghi: 00:00 / {self._fmt_sec(self.spin_minutes.value() * 60)}")
@@ -864,13 +1003,16 @@ class MainWindow(QMainWindow):
         self.near_card.reset_stats()
         self._set_status_pill("ĐÃ ĐẶT LẠI  —  Sẵn sàng chạy mới", "pillIdle")
         self._refresh_empty_heatmap()
+        self._update_action_buttons(running=False)
 
     def _on_frame_ready(self, video_img: QImage, heatmap_img, info: dict) -> None:
+        if self.worker is not None:
+            self.worker.ack_frame()
         self._set_pixmap_fit(self.lbl_video, video_img)
         if heatmap_img is not None:
             self._set_pixmap_fit(self.lbl_heatmap, heatmap_img)
 
-        self.lbl_fps.setText(f"FPS: {info['fps']:.1f}  ({info['infer_ms']:.0f} ms)")
+        self.lbl_fps.setText(f"FPS: {info['fps']:.1f}/{info['video_fps']:.0f}  ({info['infer_ms']:.0f} ms)")
         act = info["active_sec"]
         tgt = max(1.0, info["target_sec"])
         psd = info["paused_sec"]
@@ -892,17 +1034,17 @@ class MainWindow(QMainWindow):
         self.near_card.update_stats(st["near_player"])
 
     def _on_finished(self, msg: str) -> None:
-        self.btn_start.setEnabled(True)
-        self.btn_pause.setEnabled(False)
-        self.spin_minutes.setEnabled(True)
+        self._is_paused = False
+        self.btn_pause.setText("Tạm dừng")
         self._update_stats_box()
         self._refresh_empty_heatmap()
         self._set_status_pill(f"HOÀN TẤT  —  {msg}", "pillRec")
+        self._update_action_buttons(running=False)
 
     def _on_error(self, msg: str) -> None:
-        self.btn_start.setEnabled(True)
-        self.btn_pause.setEnabled(False)
-        self.spin_minutes.setEnabled(True)
+        self._is_paused = False
+        self.btn_pause.setText("Tạm dừng")
+        self._update_action_buttons(running=False)
         QMessageBox.critical(self, "Lỗi", msg)
 
     def _export_report(self) -> None:

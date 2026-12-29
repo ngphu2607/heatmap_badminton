@@ -6,21 +6,26 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-# Standard BWF badminton singles court dimensions in meters
+# Standard BWF badminton court dimensions in meters
+# Model 4 corners [TL, TR, BR, BL] are trained on the outer white boundary (full court: 6.10 m x 13.40 m)
+FULL_COURT_WIDTH_M = 6.10
 SINGLES_COURT_WIDTH_M = 5.18
 SINGLES_COURT_LENGTH_M = 13.40
+SIDE_TRAM_M = (FULL_COURT_WIDTH_M - SINGLES_COURT_WIDTH_M) / 2.0  # 0.46 m per side
 NET_Y_M = SINGLES_COURT_LENGTH_M / 2.0  # 6.70 m
 
-# Canonical court corners in meters: [TL, TR, BR, BL]
-CANONICAL_SINGLES_CORNERS = np.array(
+# Canonical outer white court corners in meters: [TL, TR, BR, BL] (6.10 m x 13.40 m)
+CANONICAL_COURT_CORNERS = np.array(
     [
         [0.0, 0.0],
-        [SINGLES_COURT_WIDTH_M, 0.0],
-        [SINGLES_COURT_WIDTH_M, SINGLES_COURT_LENGTH_M],
+        [FULL_COURT_WIDTH_M, 0.0],
+        [FULL_COURT_WIDTH_M, SINGLES_COURT_LENGTH_M],
         [0.0, SINGLES_COURT_LENGTH_M],
     ],
     dtype=np.float32,
 )
+# Backward-compatible alias
+CANONICAL_SINGLES_CORNERS = CANONICAL_COURT_CORNERS
 
 
 def compute_court_homography(
@@ -286,70 +291,71 @@ def draw_court_overlay(
     far_foot: Optional[Tuple[float, float]] = None,
     near_foot: Optional[Tuple[float, float]] = None,
     scale: float = 1.0,
+    H_court_to_img: Optional[np.ndarray] = None,
+    in_place: bool = False,
 ) -> np.ndarray:
     """Draw court polygon, net line, 4 corners, and 2 player foot markers on an image."""
-    vis = image.copy()
+    vis = image if in_place else image.copy()
 
     if corners is not None and len(corners) == 4:
         pts = np.asarray(corners, dtype=np.float32) * scale
         pts_int = np.round(pts).astype(np.int32)
-        cv2.polylines(vis, [pts_int], isClosed=True, color=(0, 230, 80), thickness=2)
+        cv2.polylines(vis, [pts_int], isClosed=True, color=(56, 230, 120), thickness=1, lineType=cv2.LINE_AA)
 
         # Draw perspective-accurate net line
         try:
-            _, H_c2i = compute_court_homography(np.asarray(corners, dtype=np.float32))
+            H_c2i = H_court_to_img
+            if H_c2i is None:
+                _, H_c2i = compute_court_homography(np.asarray(corners, dtype=np.float32))
             net_pts_m = np.array(
-                [[0.0, NET_Y_M], [SINGLES_COURT_WIDTH_M, NET_Y_M]], dtype=np.float32
+                [[0.0, NET_Y_M], [FULL_COURT_WIDTH_M, NET_Y_M]], dtype=np.float32
             )
             net_pts_px = project_points(net_pts_m, H_c2i) * scale
             p1 = tuple(np.round(net_pts_px[0]).astype(int))
             p2 = tuple(np.round(net_pts_px[1]).astype(int))
-            cv2.line(vis, p1, p2, (0, 220, 255), 2, cv2.LINE_AA)
+            cv2.line(vis, p1, p2, (255, 220, 80), 1, cv2.LINE_AA)
         except cv2.error:
             pass
 
         labels = ["1:TL", "2:TR", "3:BR", "4:BL"]
-        for idx, (pt, label) in enumerate(zip(pts_int, labels)):
-            cv2.circle(vis, tuple(pt), 6, (0, 255, 100), -1, cv2.LINE_AA)
-            cv2.circle(vis, tuple(pt), 8, (0, 0, 0), 1, cv2.LINE_AA)
+        for pt, label in zip(pts_int, labels):
+            cv2.circle(vis, tuple(pt), 4, (56, 230, 120), -1, cv2.LINE_AA)
             cv2.putText(
                 vis,
                 label,
-                (int(pt[0]) + 8, int(pt[1]) - 6),
+                (int(pt[0]) + 6, int(pt[1]) - 5),
                 cv2.FONT_HERSHEY_SIMPLEX,
-                0.55,
-                (0, 255, 100),
-                2,
+                0.42,
+                (56, 230, 120),
+                1,
                 cv2.LINE_AA,
             )
 
     if far_foot is not None:
         fx, fy = int(round(far_foot[0] * scale)), int(round(far_foot[1] * scale))
-        cv2.circle(vis, (fx, fy), 8, (255, 220, 0), -1, cv2.LINE_AA)
-        cv2.circle(vis, (fx, fy), 11, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.circle(vis, (fx, fy), 5, (248, 189, 56), -1, cv2.LINE_AA)
         cv2.putText(
             vis,
             "FAR",
-            (fx + 10, fy - 6),
+            (fx + 7, fy - 5),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 220, 0),
-            2,
+            0.42,
+            (248, 189, 56),
+            1,
             cv2.LINE_AA,
         )
 
     if near_foot is not None:
         nx, ny = int(round(near_foot[0] * scale)), int(round(near_foot[1] * scale))
-        cv2.circle(vis, (nx, ny), 8, (255, 80, 255), -1, cv2.LINE_AA)
-        cv2.circle(vis, (nx, ny), 11, (0, 0, 0), 2, cv2.LINE_AA)
+        cv2.circle(vis, (nx, ny), 5, (215, 110, 250), -1, cv2.LINE_AA)
         cv2.putText(
             vis,
             "NEAR",
-            (nx + 10, ny - 6),
+            (nx + 7, ny - 5),
             cv2.FONT_HERSHEY_SIMPLEX,
-            0.55,
-            (255, 80, 255),
-            2,
+            0.42,
+            (215, 110, 250),
+            1,
             cv2.LINE_AA,
         )
 
