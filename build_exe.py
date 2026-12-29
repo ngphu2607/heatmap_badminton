@@ -7,8 +7,10 @@ Usage:
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -22,6 +24,15 @@ def main():
         if fpath.exists():
             add_data_args.extend(["--add-data", f"{fpath};weights"])
 
+    # Use a fresh dist subfolder if previous release folder is locked by Windows Explorer/Defender
+    dist_base = ROOT / "release"
+    target_dir = dist_base / "BadmintonHeatmap"
+    if target_dir.exists():
+        try:
+            shutil.rmtree(target_dir)
+        except OSError:
+            dist_base = ROOT / "release" / f"build_{time.strftime('%Y%m%d_%H%M%S')}"
+
     cmd = [
         sys.executable,
         "-m",
@@ -30,7 +41,7 @@ def main():
         "--workpath",
         str(ROOT / "build_pyi"),
         "--distpath",
-        str(ROOT / "release"),
+        str(dist_base),
         "--windowed",
         "--name",
         "BadmintonHeatmap",
