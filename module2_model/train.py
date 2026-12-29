@@ -128,7 +128,6 @@ def _save_preview_image(
     std = np.array(IMAGENET_STD, dtype=np.float32)[:, None, None]
     rgb = np.clip((img_chw * std + mean) * 255.0, 0, 255).astype(np.uint8)
     bgr = cv2.cvtColor(np.transpose(rgb, (1, 2, 0)), cv2.COLOR_RGB2BGR)
-    # Upscale 2x for clearer visual inspection
     vis = cv2.resize(bgr, (INPUT_W * 2, INPUT_H * 2), interpolation=cv2.INTER_LINEAR)
     if pred_valid and all(p is not None for p in pts[:4]):
         corners = np.array(pts[:4], dtype=np.float32)

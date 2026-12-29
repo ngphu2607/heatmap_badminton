@@ -131,7 +131,6 @@ def select_court_corners_interactive(
                     cv2.LINE_AA,
                 )
 
-        # HUD bar
         cv2.rectangle(disp, (0, 0), (disp.shape[1], 56), (20, 20, 20), -1)
         sec = frame_idx / fps
         cv2.putText(
@@ -176,7 +175,7 @@ def select_court_corners_interactive(
         elif key == ord("l"):
             frame_idx = min(total_frames - 1, frame_idx + int(fps * 10))
             cur_frame = load_frame(frame_idx)
-        elif key in (13, 32):  # Enter or Space
+        elif key in (13, 32):
             if len(corners) == 4:
                 cv2.destroyWindow(win_name)
                 return np.array(corners, dtype=np.float32), cur_frame, frame_idx
@@ -338,7 +337,6 @@ def main():
     if start_frame >= end_frame:
         raise ValueError(f"Khoang thoi gian khong hop le: start_sec={args.start_sec}, end_sec={args.end_sec}")
 
-    # Step 1: Get 4 court corners (headless --corners for Docker, or interactive click on desktop)
     if args.corners:
         corners = parse_corners_arg(args.corners)
         ref_idx = min(start_frame + int(fps * 2), end_frame)
@@ -359,7 +357,6 @@ def main():
 
     far_mask, near_mask, court_roi_mask = build_half_court_masks(corners, h, w)
 
-    # Optional: Initialize strong Teacher AI labeler (Module 1 ONLY)
     teacher = None
     if args.detector == "yolo":
         from module1_dataset.teacher_labeler import YoloPoseTeacherLabeler
@@ -367,7 +364,6 @@ def main():
         print(f"[Teacher] Dang tai model {args.teacher_model} de tu dong gan nhan chan VDV...")
         teacher = YoloPoseTeacherLabeler(model_name=args.teacher_model, device=args.device)
 
-    # Step 2: Build clean empty-court median background
     median_bg = build_median_background(
         cap,
         ref_frame,
@@ -390,7 +386,6 @@ def main():
     ).astype(np.float32)
     roi_small = cv2.resize(court_roi_mask, small_size, interpolation=cv2.INTER_NEAREST)
 
-    # Step 3: Extract frames & auto pre-label
     ann_path = out_dir / "annotations.json"
     dataset = load_or_init_annotations(ann_path)
     existing_ids = {s["id"] for s in dataset["samples"]}

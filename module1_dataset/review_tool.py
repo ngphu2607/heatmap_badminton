@@ -53,7 +53,6 @@ def main():
         print("Dataset trong, khong co anh de duyet.")
         return
 
-    # Maintain list of indices into `all_samples`
     view_indices = [
         i for i, s in enumerate(all_samples)
         if (not args.unreviewed_only) or (not s.get("reviewed", False))
@@ -63,7 +62,7 @@ def main():
         return
 
     pos = max(0, min(len(view_indices) - 1, args.start))
-    corner_edit_idx: Optional[int] = None  # None = normal foot mode; 0..3 = editing corner idx
+    corner_edit_idx: Optional[int] = None
     saved_corners_backup: Dict[str, Optional[List[List[float]]]] = {}
 
     win_name = "Module 1 - Duyet & Chinh Nhan Nhanh"
@@ -137,7 +136,6 @@ def main():
                     scale=scale,
                 )
             else:
-                # Tint border red for Negative / Replay frame
                 cv2.rectangle(disp, (4, 62), (disp.shape[1] - 4, disp.shape[0] - 4), (0, 0, 230), 4)
                 cv2.putText(
                     disp,
@@ -150,7 +148,6 @@ def main():
                     cv2.LINE_AA,
                 )
 
-            # Top HUD bar
             cv2.rectangle(disp, (0, 0), (disp.shape[1], 60), (20, 20, 20), -1)
             status_tag = "VALID COURT" if is_valid else "NEGATIVE (REPLAY)"
             rev_tag = "REVIEWED" if sample.get("reviewed") else "UNREVIEWED"
@@ -172,20 +169,20 @@ def main():
             cv2.imshow(win_name, disp)
             key = cv2.waitKey(20) & 0xFF
 
-            if key in (ord("q"), 27):  # Q or Esc
+            if key in (ord("q"), 27):
                 save_dataset(ann_path, dataset)
                 cv2.destroyAllWindows()
                 _print_summary(all_samples)
                 return
 
-            elif key in (32, 13):  # Space or Enter -> Approve & Next
+            elif key in (32, 13):
                 sample["reviewed"] = True
                 corner_edit_idx = None
                 save_dataset(ann_path, dataset)
                 pos += 1
                 break
 
-            elif key == ord("n"):  # Toggle Replay / Negative
+            elif key == ord("n"):
                 corner_edit_idx = None
                 if sample.get("is_court_valid", False):
                     saved_corners_backup[sample["id"]] = sample.get("court_corners")
@@ -202,7 +199,7 @@ def main():
                     sample["auto_reason"] = "manual_valid"
                 save_dataset(ann_path, dataset)
 
-            elif key == ord("x"):  # Clear player feet (empty court / break)
+            elif key == ord("x"):
                 sample["player_far_foot"] = None
                 sample["player_near_foot"] = None
                 sample["auto_reason"] = "manual_empty_court"
@@ -212,14 +209,13 @@ def main():
                 if sample.get("is_court_valid", False):
                     corner_edit_idx = key - ord("1")
 
-            elif key == ord("d"):  # Delete sample completely
+            elif key == ord("d"):
                 corner_edit_idx = None
                 removed = all_samples.pop(sample_idx)
                 rem_img = dataset_dir / removed["image"]
                 if rem_img.exists():
                     rem_img.unlink()
                 save_dataset(ann_path, dataset)
-                # Rebuild view_indices safely after pop
                 view_indices = [
                     (vi - 1 if vi > sample_idx else vi)
                     for vi in view_indices
@@ -229,12 +225,12 @@ def main():
                     pos = max(0, len(view_indices) - 1)
                 break
 
-            elif key in (ord("b"), 81):  # Back
+            elif key in (ord("b"), 81):
                 corner_edit_idx = None
                 pos = max(0, pos - 1)
                 break
 
-            elif key in (ord("f"), 83):  # Forward without approving
+            elif key in (ord("f"), 83):
                 corner_edit_idx = None
                 pos = min(len(view_indices) - 1, pos + 1)
                 break

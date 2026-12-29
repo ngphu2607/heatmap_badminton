@@ -6,15 +6,13 @@ from typing import Optional, Tuple
 import cv2
 import numpy as np
 
-# Standard BWF badminton court dimensions in meters
-# Model 4 corners [TL, TR, BR, BL] are trained on the outer white boundary (full court: 6.10 m x 13.40 m)
+# Hệ tọa độ chuẩn BWF theo viền trắng ngoài cùng toàn sân: [TL, TR, BR, BL] = 6.10 m x 13.40 m
 FULL_COURT_WIDTH_M = 6.10
 SINGLES_COURT_WIDTH_M = 5.18
 SINGLES_COURT_LENGTH_M = 13.40
-SIDE_TRAM_M = (FULL_COURT_WIDTH_M - SINGLES_COURT_WIDTH_M) / 2.0  # 0.46 m per side
-NET_Y_M = SINGLES_COURT_LENGTH_M / 2.0  # 6.70 m
+SIDE_TRAM_M = (FULL_COURT_WIDTH_M - SINGLES_COURT_WIDTH_M) / 2.0
+NET_Y_M = SINGLES_COURT_LENGTH_M / 2.0
 
-# Canonical outer white court corners in meters: [TL, TR, BR, BL] (6.10 m x 13.40 m)
 CANONICAL_COURT_CORNERS = np.array(
     [
         [0.0, 0.0],
@@ -24,7 +22,6 @@ CANONICAL_COURT_CORNERS = np.array(
     ],
     dtype=np.float32,
 )
-# Backward-compatible alias
 CANONICAL_SINGLES_CORNERS = CANONICAL_COURT_CORNERS
 
 
@@ -216,13 +213,12 @@ def _extract_foot_from_masked_fg(
     if not contours:
         return None
 
-    # Filter plausible human-sized contours
     candidates = []
     for cnt in contours:
         area = cv2.contourArea(cnt)
         if min_area <= area <= max_area:
             x, y, w, h = cv2.boundingRect(cnt)
-            # Reject very wide flat strips (e.g., net flicker or LED ad boards)
+            # Loại bỏ các dải ngang dẹt (nhiễu lưới hoặc bảng LED)
             if h >= w * 0.45:
                 candidates.append((area, cnt))
 
@@ -233,12 +229,11 @@ def _extract_foot_from_masked_fg(
     main_cnt = candidates[0][1]
     mx, my, mw, mh = cv2.boundingRect(main_cnt)
 
-    # Merge any secondary contour directly below/above the main body (e.g., legs split by net)
+    # Gộp phần thân/chân bị lưới cắt rời nếu chồng ngang và gần nhau theo trục dọc
     merged_mask = np.zeros_like(masked)
     cv2.drawContours(merged_mask, [main_cnt], -1, 255, thickness=cv2.FILLED)
     for area, cnt in candidates[1:4]:
         cx, cy, cw, ch = cv2.boundingRect(cnt)
-        # Check horizontal alignment and reasonable vertical proximity
         horiz_overlap = min(mx + mw, cx + cw) - max(mx, cx)
         vert_gap = max(0, max(cy - (my + mh), my - (cy + ch)))
         if horiz_overlap > -mw * 0.25 and vert_gap < mh * 0.6:
@@ -302,7 +297,6 @@ def draw_court_overlay(
         pts_int = np.round(pts).astype(np.int32)
         cv2.polylines(vis, [pts_int], isClosed=True, color=(56, 230, 120), thickness=1, lineType=cv2.LINE_AA)
 
-        # Draw perspective-accurate net line
         try:
             H_c2i = H_court_to_img
             if H_c2i is None:

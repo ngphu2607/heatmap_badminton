@@ -20,10 +20,10 @@ DEFAULT_STD = np.array([0.229, 0.224, 0.225], dtype=np.float32)
 @dataclass
 class FramePrediction:
     valid_prob: float
-    court_corners: Optional[np.ndarray]          # (4, 2) float32 in original frame px, or None
-    corner_scores: List[float]                   # length 4
-    far_foot: Optional[Tuple[float, float]]      # (x, y) in original frame px, or None
-    near_foot: Optional[Tuple[float, float]]     # (x, y) in original frame px, or None
+    court_corners: Optional[np.ndarray]
+    corner_scores: List[float]
+    far_foot: Optional[Tuple[float, float]]
+    near_foot: Optional[Tuple[float, float]]
     far_score: float
     near_score: float
 
@@ -94,7 +94,6 @@ class BadmintonOnnxDetector:
         self.corner_conf_thresh = corner_conf_thresh
         self.foot_conf_thresh = foot_conf_thresh
 
-        # Load companion metadata if present
         self.input_w = DEFAULT_INPUT_W
         self.input_h = DEFAULT_INPUT_H
         self.mean = DEFAULT_MEAN
@@ -152,10 +151,9 @@ class BadmintonOnnxDetector:
         inp = self.preprocess(frame_bgr)
         heatmaps_batch, valid_batch = self.session.run(None, {self.input_name: inp})
 
-        heatmaps = heatmaps_batch[0]  # (6, H_hm, W_hm)
+        heatmaps = heatmaps_batch[0]
         valid_prob = float(valid_batch[0, 0])
 
-        # Decode all 6 keypoints with low threshold, then apply per-group thresholds
         pts, scores = decode_heatmaps_subpixel(heatmaps, orig_w, orig_h, conf_thresh=0.0)
 
         corner_scores = scores[:4]

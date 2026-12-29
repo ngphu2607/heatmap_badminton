@@ -84,7 +84,6 @@ def load_and_split_annotations(
     if reviewed_only:
         samples = [s for s in samples if s.get("reviewed", False)]
 
-    # Verify image files exist
     valid_samples = []
     neg_samples = []
     for s in samples:
@@ -186,7 +185,6 @@ class BadmintonKeypointDataset(Dataset):
                     hm_y = (y_in / float(INPUT_H)) * HEATMAP_H - 0.5
                     heatmaps[c] = _draw_gaussian_heatmap(HEATMAP_H, HEATMAP_W, hm_x, hm_y, sigma=self.sigma)
 
-        # Normalize to RGB CHW tensor
         rgb = cv2.cvtColor(img, cv2.COLOR_BGR2RGB).astype(np.float32) / 255.0
         mean = np.array(IMAGENET_MEAN, dtype=np.float32)
         std = np.array(IMAGENET_STD, dtype=np.float32)

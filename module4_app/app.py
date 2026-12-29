@@ -182,7 +182,6 @@ class VideoInferenceWorker(QThread):
                     playback_start_frame = frame_idx
                     next_frame_t = now_sw
 
-                # Pull next pre-decoded frame from async reader queue
                 item = None
                 while not self._stop_flag and not self._paused:
                     try:
@@ -439,7 +438,6 @@ class MainWindow(QMainWindow):
         root.setContentsMargins(14, 12, 14, 10)
         root.setSpacing(10)
 
-        # === 1. TOP APP BAR + SETTINGS ===
         header_card = QFrame()
         header_card.setObjectName("surfaceCard")
         header_v = QVBoxLayout(header_card)
@@ -449,7 +447,6 @@ class MainWindow(QMainWindow):
         top_bar = QHBoxLayout()
         top_bar.setSpacing(10)
 
-        # Brand block
         brand_accent = QFrame()
         brand_accent.setFixedSize(4, 30)
         brand_accent.setStyleSheet("background-color: #2563EB; border-radius: 2px;")
@@ -508,7 +505,6 @@ class MainWindow(QMainWindow):
         sep.setObjectName("divider")
         header_v.addWidget(sep)
 
-        # Compact filter & control strip
         cfg_bar = QHBoxLayout()
         cfg_bar.setSpacing(12)
 
@@ -562,7 +558,6 @@ class MainWindow(QMainWindow):
         header_v.addLayout(cfg_bar)
         root.addWidget(header_card)
 
-        # === 2. KPI / LIVE STATUS STRIP ===
         kpi_card = QFrame()
         kpi_card.setObjectName("surfaceCard")
         kpi_bar = QHBoxLayout(kpi_card)
@@ -608,7 +603,6 @@ class MainWindow(QMainWindow):
 
         root.addWidget(kpi_card)
 
-        # === 3. MAIN WORKSPACE: VIDEO (LEFT) + 2D HEATMAP & ANALYTICS (RIGHT) ===
         splitter = QSplitter(Qt.Orientation.Horizontal)
         splitter.setHandleWidth(8)
 
@@ -645,7 +639,6 @@ class MainWindow(QMainWindow):
         self.lbl_heatmap.setMinimumSize(300, 390)
         right_v.addWidget(self.lbl_heatmap, stretch=1)
 
-        # Side-by-side zone breakdown cards
         cards_row = QHBoxLayout()
         cards_row.setSpacing(8)
         self.far_card = PlayerZoneCard("VĐV SÂN TRÊN (FAR)", "#38BDF8")
@@ -658,7 +651,6 @@ class MainWindow(QMainWindow):
         splitter.setSizes([910, 440])
         root.addWidget(splitter, stretch=1)
 
-        # Footer
         self.lbl_files = QLabel(self._format_file_bar())
         self.lbl_files.setObjectName("footerLabel")
         root.addWidget(self.lbl_files)
@@ -1055,7 +1047,6 @@ class MainWindow(QMainWindow):
         if not out_dir:
             return
         prefix = Path(self.video_path).stem if self.video_path else "badminton"
-        # Export using the currently selected green-free palette
         pal = self._current_palette_key()
         paths = {}
         out_p = Path(out_dir)
@@ -1066,7 +1057,6 @@ class MainWindow(QMainWindow):
             cv2.imwrite(str(p), img)
             paths[f"png_{mode}"] = p
         extra = self.engine.export_report(out_dir, prefix=prefix)
-        # Overwrite PNGs with selected palette
         for mode in ("both", "far", "near"):
             img = self.engine.render_heatmap(mode=mode, palette=pal)
             cv2.imwrite(str(extra[f"png_{mode}"]), img)

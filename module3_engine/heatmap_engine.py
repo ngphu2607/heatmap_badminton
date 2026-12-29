@@ -23,16 +23,15 @@ from module1_dataset.geometry_utils import (
 )
 from module3_engine.inference import FramePrediction
 
-# Heatmap 2D canvas parameters (50 px per meter -> 2 cm/px resolution)
-# Coordinates [0, FULL_COURT_WIDTH_M] x [0, SINGLES_COURT_LENGTH_M] match the outer white boundary
+# Bản đồ 2D tỷ lệ 50 px/m (tọa độ [0, 6.10] x [0, 13.40] khớp viền trắng ngoài cùng); lưới tích lũy 1/4 độ phân giải để giảm 16x chi phí KDE
 PX_PER_M = 50.0
-PAD_X_M = 1.0   # 1.0 m margin on left and right of outer white sidelines
-PAD_Y_M = 1.0   # 1.0 m margin behind baselines
-CANVAS_W = int(round((FULL_COURT_WIDTH_M + 2.0 * PAD_X_M) * PX_PER_M))      # 405 px
-CANVAS_H = int(round((SINGLES_COURT_LENGTH_M + 2.0 * PAD_Y_M) * PX_PER_M))  # 770 px
+PAD_X_M = 1.0
+PAD_Y_M = 1.0
+CANVAS_W = int(round((FULL_COURT_WIDTH_M + 2.0 * PAD_X_M) * PX_PER_M))
+CANVAS_H = int(round((SINGLES_COURT_LENGTH_M + 2.0 * PAD_Y_M) * PX_PER_M))
 GRID_SCALE = 0.25
-GRID_W = max(16, int(CANVAS_W * GRID_SCALE))   # 89 px (~8 cm/px, 16x fewer cells)
-GRID_H = max(16, int(CANVAS_H * GRID_SCALE))   # 192 px
+GRID_W = max(16, int(CANVAS_W * GRID_SCALE))
+GRID_H = max(16, int(CANVAS_H * GRID_SCALE))
 GRID_SX = GRID_W / float(CANVAS_W)
 GRID_SY = GRID_H / float(CANVAS_H)
 
@@ -71,37 +70,34 @@ def _build_lut_from_stops(stops_bgr: List[Tuple[int, Tuple[int, int, int]]]) -> 
     return lut
 
 
-# Green-free high-contrast broadcast sports heatmap LUTs (BGR order)
-# 1. Fire (Default): Deep Magenta/Violet -> Crimson Red -> Hot Orange -> Bright Yellow (ZERO green!)
+# Bảng màu LUT không chứa sắc xanh lục để tương phản tối đa với nền sân cầu lông
 HEATMAP_LUT_FIRE = _build_lut_from_stops(
     [
-        (0, (120, 20, 90)),     # Deep violet-magenta
-        (65, (85, 25, 195)),    # Magenta-crimson
-        (135, (35, 55, 240)),   # Vivid red
-        (200, (18, 135, 255)),  # Hot orange
-        (255, (145, 245, 255)), # Bright warm yellow
+        (0, (120, 20, 90)),
+        (65, (85, 25, 195)),
+        (135, (35, 55, 240)),
+        (200, (18, 135, 255)),
+        (255, (145, 245, 255)),
     ]
 )
 
-# 2. Plasma: Indigo -> Purple -> Hot Pink -> Orange -> Yellow (ZERO green!)
 HEATMAP_LUT_PLASMA = _build_lut_from_stops(
     [
-        (0, (135, 15, 45)),     # Deep indigo
-        (75, (175, 25, 145)),   # Electric purple
-        (150, (115, 55, 235)),  # Hot pink-coral
-        (210, (45, 145, 255)),  # Warm amber
-        (255, (90, 245, 255)),  # Bright yellow
+        (0, (135, 15, 45)),
+        (75, (175, 25, 145)),
+        (150, (115, 55, 235)),
+        (210, (45, 145, 255)),
+        (255, (90, 245, 255)),
     ]
 )
 
-# 3. Cool-Hot: Cobalt Blue -> Violet -> Magenta -> Bright Red (ZERO green!)
 HEATMAP_LUT_COBALT = _build_lut_from_stops(
     [
-        (0, (190, 80, 20)),     # Cobalt blue
-        (85, (235, 130, 55)),   # Bright blue
-        (165, (200, 45, 190)),  # Vivid magenta
-        (225, (60, 45, 245)),   # Vivid red
-        (255, (180, 225, 255)), # Hot white-gold peak
+        (0, (190, 80, 20)),
+        (85, (235, 130, 55)),
+        (165, (200, 45, 190)),
+        (225, (60, 45, 245)),
+        (255, (180, 225, 255)),
     ]
 )
 
@@ -130,12 +126,10 @@ def draw_bwf_court_canvas() -> np.ndarray:
     """Draw a clean top-down 2D BWF badminton court diagram (BGR) anchored to outer white lines (6.10m x 13.40m)."""
     canvas = np.full((CANVAS_H, CANVAS_W, 3), (36, 46, 36), dtype=np.uint8)
 
-    # Full court background inside outer white boundary [0.0, 6.10] x [0.0, 13.40]
     tl_outer = _meters_to_canvas(0.0, 0.0)
     br_outer = _meters_to_canvas(FULL_COURT_WIDTH_M, SINGLES_COURT_LENGTH_M)
     cv2.rectangle(canvas, tl_outer, br_outer, (54, 108, 48), -1)
 
-    # Inner singles court area [0.46, 5.64] x [0.0, 13.40] (slightly brighter matte BWF green)
     tl_s = _meters_to_canvas(SIDE_TRAM_M, 0.0)
     br_s = _meters_to_canvas(FULL_COURT_WIDTH_M - SIDE_TRAM_M, SINGLES_COURT_LENGTH_M)
     cv2.rectangle(canvas, tl_s, br_s, (64, 124, 56), -1)
@@ -143,11 +137,9 @@ def draw_bwf_court_canvas() -> np.ndarray:
     line_col = (245, 248, 245)
     inner_line = (195, 218, 195)
 
-    # Inner singles sidelines (0.46 m inside outer white sidelines)
     cv2.line(canvas, tl_s, _meters_to_canvas(SIDE_TRAM_M, SINGLES_COURT_LENGTH_M), inner_line, 1, cv2.LINE_AA)
     cv2.line(canvas, _meters_to_canvas(FULL_COURT_WIDTH_M - SIDE_TRAM_M, 0.0), br_s, inner_line, 1, cv2.LINE_AA)
 
-    # Doubles long service lines (0.76 m inside baselines, spanning full outer width)
     for y_l in (0.76, SINGLES_COURT_LENGTH_M - 0.76):
         cv2.line(
             canvas,
@@ -158,21 +150,17 @@ def draw_bwf_court_canvas() -> np.ndarray:
             cv2.LINE_AA,
         )
 
-    # Short service lines (1.98 m from net on each side, spanning full outer width)
     y_short_far = NET_Y_M - 1.98
     y_short_near = NET_Y_M + 1.98
     cv2.line(canvas, _meters_to_canvas(0.0, y_short_far), _meters_to_canvas(FULL_COURT_WIDTH_M, y_short_far), line_col, 1, cv2.LINE_AA)
     cv2.line(canvas, _meters_to_canvas(0.0, y_short_near), _meters_to_canvas(FULL_COURT_WIDTH_M, y_short_near), line_col, 1, cv2.LINE_AA)
 
-    # Center service lines
     mid_x = FULL_COURT_WIDTH_M / 2.0
     cv2.line(canvas, _meters_to_canvas(mid_x, 0.0), _meters_to_canvas(mid_x, y_short_far), line_col, 1, cv2.LINE_AA)
     cv2.line(canvas, _meters_to_canvas(mid_x, y_short_near), _meters_to_canvas(mid_x, SINGLES_COURT_LENGTH_M), line_col, 1, cv2.LINE_AA)
 
-    # Outer white boundary covering the entire court (bold — matches 4 trained corners)
     cv2.rectangle(canvas, tl_outer, br_outer, line_col, 2, cv2.LINE_AA)
 
-    # Net line (crisp white-silver with subtle posts outside outer sidelines)
     cv2.line(
         canvas,
         _meters_to_canvas(-0.18, NET_Y_M),
@@ -182,7 +170,6 @@ def draw_bwf_court_canvas() -> np.ndarray:
         cv2.LINE_AA,
     )
 
-    # Subtle zone labels
     cv2.putText(canvas, "SAN TREN (FAR)", (12, 22), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (205, 225, 240), 1, cv2.LINE_AA)
     cv2.putText(canvas, "SAN DUOI (NEAR)", (12, CANVAS_H - 26), cv2.FONT_HERSHEY_SIMPLEX, 0.46, (235, 205, 240), 1, cv2.LINE_AA)
     return canvas
@@ -443,18 +430,16 @@ class BadmintonHeatmapEngine:
             mask_f = cv2.resize(mask_small, (CANVAS_W, CANVAS_H), interpolation=cv2.INTER_LINEAR)
             vis = cv2.blendLinear(colored, self.court_base, mask_f, 1.0 - mask_f)
 
-        # Overlay live player dots (compact, borderless, anti-aliased)
         if cur_far_m is not None and mode in ("both", "far"):
             cx, cy = _meters_to_canvas(cur_far_m[0], cur_far_m[1])
             if 0 <= cx < CANVAS_W and 0 <= cy < CANVAS_H:
-                cv2.circle(vis, (cx, cy), 4, (248, 189, 56), -1, cv2.LINE_AA)  # Electric sky cyan
+                cv2.circle(vis, (cx, cy), 4, (248, 189, 56), -1, cv2.LINE_AA)
 
         if cur_near_m is not None and mode in ("both", "near"):
             cx, cy = _meters_to_canvas(cur_near_m[0], cur_near_m[1])
             if 0 <= cx < CANVAS_W and 0 <= cy < CANVAS_H:
-                cv2.circle(vis, (cx, cy), 4, (215, 110, 250), -1, cv2.LINE_AA)  # Vivid magenta
+                cv2.circle(vis, (cx, cy), 4, (215, 110, 250), -1, cv2.LINE_AA)
 
-        # Draw compact intensity legend bar at bottom right (precomputed LUT bar)
         bx0 = CANVAS_W - _LEGEND_BAR_W - 14
         by0 = CANVAS_H - 16
         vis[by0 : by0 + _LEGEND_BAR_H, bx0 : bx0 + _LEGEND_BAR_W] = _LEGEND_BARS.get(palette, _LEGEND_BARS["fire"])
