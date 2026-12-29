@@ -2,7 +2,7 @@
 
 Hệ thống mã nguồn đầy đủ để tự xây dựng dataset, tự huấn luyện model AI nhẹ (`BadmintonMultiKeypointNet`, ~1M tham số, không dùng MediaPipe) và chạy giao diện Desktop tạo bản đồ nhiệt (Heatmap) vùng hoạt động của vận động viên cầu lông đánh đơn trên CPU của mọi laptop.
 
-> **Lưu ý:** Repo chỉ chứa **mã nguồn đầy đủ** (không đính kèm sẵn video, dataset hay file trọng số `.onnx`). Người dùng tự tạo dataset từ video của mình và huấn luyện theo hướng dẫn bên dưới.
+> **Sẵn sàng sử dụng ngay:** Repo đã tích hợp sẵn model mặc định `weights/badminton_net.onnx` (4 MB) để mở app dùng ngay. Nếu muốn tự tạo dataset và huấn luyện lại model cho riêng mình, toàn bộ mã nguồn Module 1 & Module 2 đều có sẵn.
 
 ---
 
@@ -16,20 +16,21 @@ Hệ thống mã nguồn đầy đủ để tự xây dựng dataset, tự huấ
 
 ---
 
-## Quy trình tự thực hiện (Windows — 1-click `.bat`)
+## Cách sử dụng nhanh (Windows — 2 click dùng ngay)
 
-### Bước 1: Cài đặt môi trường
-Nhấp đúp **`setup_env.bat`** → chọn **`1`** (NVIDIA GPU CUDA) hoặc **`2`** (CPU).
+1. **Cài đặt môi trường (1 lần duy nhất):** Nhấp đúp **`setup_env.bat`** (chọn `2` CPU nếu chỉ dùng app, hoặc `1` NVIDIA GPU nếu muốn tự train lại).
+2. **Chạy App Heatmap ngay:** Nhấp đúp **`run_app.bat`** → bấm **Chọn Video** → chọn tốc độ (`24 FPS` / `25 FPS` / `30 FPS`) → bấm **Bắt đầu** → bấm **Xuất Báo Cáo** khi đủ 10 phút.
 
-### Bước 2: Tự tạo dataset, Train & Export model ONNX
-Nhấp đúp **`train_model.bat`** và thực hiện lần lượt:
+---
+
+## Tự tạo data & Train lại model thủ công (tùy chọn)
+
+Nhấp đúp **`train_model.bat`** và thực hiện theo menu:
 - **`1`** — Kéo thả các video trận đấu đánh đơn (khuyên dùng 4–6 trận khác màu sân, mỗi trận ~70–80 frame), click 4 góc sân đơn 1 lần để tự động trích xuất & gán nhãn.
 - **`2`** — Duyệt nhanh lại nhãn (`Space` duyệt, Click trái/phải chỉnh chân FAR/NEAR, `N` đánh dấu Replay).
-- **`3`** — Train model AI của riêng bạn và tự động xuất ra `weights/badminton_net.onnx`.
-- **`5`** — *(Tùy chọn)* Đóng gói thành `release/BadmintonHeatmap/BadmintonHeatmap.exe`.
-
-### Bước 3: Chạy giao diện Heatmap
-Nhấp đúp **`run_app.bat`** → bấm **Chọn Video** → chọn tốc độ (`24 FPS` / `25 FPS` / `30 FPS`) → bấm **Bắt đầu** → bấm **Xuất Báo Cáo** khi hoàn tất 10 phút.
+- **`3`** — Train model mới và tự động xuất ra `weights/badminton_net.onnx`.
+- **`4`** — Fine-tune nhanh khi vừa thêm video mới.
+- **`5`** — Đóng gói thành `release/BadmintonHeatmap/BadmintonHeatmap.exe`.
 
 ---
 

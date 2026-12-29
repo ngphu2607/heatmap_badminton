@@ -19,10 +19,11 @@ data/
 *.avi
 *.mov
 
-# Pre-trained weights & checkpoints (users train and export their own model)
-weights/
+# Checkpoints & extra weights (only keep default runtime ONNX model on GitHub)
+weights/*
+!weights/badminton_net.onnx
+!weights/badminton_net.meta.json
 checkpoints/
-*.onnx
 *.pt
 *.pth
 
